@@ -1,8 +1,12 @@
 """Tests for the CLI argument parser, batch-mode helpers, and dry-run."""
 
+import logging
+import subprocess
+import sys
 from pathlib import Path
 
-import fitz
+import pymupdf
+import pytest
 
 from pdf_docx_to_markdown import (
     ConversionConfig,
@@ -140,7 +144,7 @@ class TestPrompting:
 class TestDryRun:
     def test_dry_run_single_file(self, tmp_path: Path):
         pdf_path = tmp_path / "sample.pdf"
-        doc = fitz.open()
+        doc = pymupdf.open()
         doc.new_page()
         doc.save(str(pdf_path))
         doc.close()
@@ -158,10 +162,19 @@ class TestDryRun:
         assert ret == 0
         assert not (tmp_path / "md_output").exists()
 
+    @pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+    def test_directory_is_rejected_as_input(self, tmp_path: Path, flags):
+        source = tmp_path / "folder.pdf"
+        source.mkdir()
+        output = tmp_path / "out"
+
+        assert main([str(source), "-o", str(output), *flags]) == 1
+        assert not output.exists()
+
 
 class TestBatchCwdAndYes:
     def _pdf(self, path: Path) -> None:
-        doc = fitz.open()
+        doc = pymupdf.open()
         page = doc.new_page()
         page.insert_text((72, 72), "Hello", fontsize=12)
         doc.save(str(path))
@@ -207,3 +220,78 @@ class TestBatchCwdAndYes:
         assert ret == 0
         assert (tmp_path / "out" / "a.md").exists()
         assert (tmp_path / "out" / "b.md").exists()
+
+    def test_recursive_mirrors_paths_and_prunes_output(self, tmp_path: Path, monkeypatch, caplog):
+        for folder in ("first", "second"):
+            path = tmp_path / folder
+            path.mkdir()
+            self._pdf(path / "report.pdf")
+        output = tmp_path / "exports"
+        output.mkdir()
+        (output / "old.pdf").write_bytes(b"not a PDF")
+        (tmp_path / "~$open.docx").write_bytes(b"Word lock file")
+        monkeypatch.chdir(tmp_path)
+
+        with caplog.at_level(logging.INFO):
+            assert main(["-r", "-n", "-o", str(output)]) == 0
+        assert str(output / "first" / "report.md") in caplog.text
+        assert str(output / "second" / "report.md") in caplog.text
+        assert sorted(path.name for path in output.iterdir()) == ["old.pdf"]
+
+        assert main(["-r", "-y", "-o", str(output)]) == 0
+        assert (output / "first" / "report.md").is_file()
+        assert (output / "second" / "report.md").is_file()
+        assert not (output / "exports").exists()
+
+    def test_conflicting_inputs_are_skipped_before_writing(self, tmp_path: Path, monkeypatch, caplog):
+        self._pdf(tmp_path / "report.pdf")
+        (tmp_path / "Report.docx").write_bytes(b"conflicting input")
+        self._pdf(tmp_path / "okay.pdf")
+        output = tmp_path / "md_output"
+        output.mkdir()
+        (output / "report.md").write_text("existing output", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+
+        assert main(["-n"]) == 1
+        assert not (output / "okay.md").exists()
+        assert main(["-y"]) == 1
+        assert "Output path conflict" in caplog.text
+        assert (output / "report.md").read_text(encoding="utf-8") == "existing output"
+        assert (output / "okay.md").is_file()
+
+    def test_output_directory_conflict_is_reported_in_dry_run(self, tmp_path: Path, monkeypatch, caplog):
+        self._pdf(tmp_path / "report.pdf")
+        nested = tmp_path / "report.md"
+        nested.mkdir()
+        self._pdf(nested / "other.pdf")
+        monkeypatch.chdir(tmp_path)
+
+        assert main(["-r", "-n"]) == 1
+        assert "Output path conflict for report.pdf" in caplog.text
+        assert not (tmp_path / "md_output").exists()
+
+    def test_write_failure_does_not_stop_batch(self, tmp_path: Path, monkeypatch, caplog):
+        self._pdf(tmp_path / "a.pdf")
+        self._pdf(tmp_path / "b.pdf")
+        output = tmp_path / "md_output"
+        (output / "a.md").mkdir(parents=True)
+        monkeypatch.chdir(tmp_path)
+
+        assert main(["-y"]) == 1
+        assert "Could not convert" in caplog.text
+        assert (output / "b.md").is_file()
+
+    def test_quiet_pdf_batch_has_no_progress_output(self, tmp_path: Path):
+        self._pdf(tmp_path / "sample.pdf")
+        script = Path(__file__).resolve().parents[1] / "pdf_docx_to_markdown.py"
+
+        run = subprocess.run(
+            [sys.executable, str(script), "--quiet"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        assert not (run.stdout or run.stderr)
+        assert (tmp_path / "md_output" / "sample.md").is_file()

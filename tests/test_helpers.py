@@ -1,9 +1,11 @@
 """Tests for helper / utility functions that need no external files."""
 
 from pdf_docx_to_markdown import (
+    ConversionConfig,
     _blocks_to_markdown,
     _detect_repeating_lines,
     _escape_markdown_cell,
+    _extract_page_blocks,
     _extract_text_with_headings,
     _image_extension,
     _table_to_markdown,
@@ -60,6 +62,10 @@ class TestTableToMarkdown:
         result = _table_to_markdown([["A", "B", "C"], ["x"]])
         lines = result.split("\n")
         assert lines[2].count("|") == lines[0].count("|")
+
+    def test_long_rows_preserve_extra_cells(self):
+        result = _table_to_markdown([["A"], ["x", "y"]])
+        assert result.splitlines() == ["| A |  |", "| --- | --- |", "| x | y |"]
 
     def test_none_cells_handled(self):
         result = _table_to_markdown([["A", None], [None, "B"]])
@@ -152,11 +158,39 @@ class TestPdfLineSort:
 
 class TestRepeatingLines:
     def test_requires_multiple_pages(self):
-        assert _detect_repeating_lines([["CONFIDENTIAL"], ["CONFIDENTIAL"]]) == set()
+        header = ("top", "CONFIDENTIAL")
+        assert _detect_repeating_lines([[header, header], [header]]) == set()
 
-    def test_detects_header(self):
-        pages = [["CONFIDENTIAL", "body a"], ["CONFIDENTIAL", "body b"], ["CONFIDENTIAL", "body c"]]
-        assert "CONFIDENTIAL" in _detect_repeating_lines(pages)
+    def test_top_and_bottom_are_counted_separately(self):
+        header = ("top", "CONFIDENTIAL")
+        footer = ("bottom", "CONFIDENTIAL")
+        assert _detect_repeating_lines([[header, footer], [header], [header]]) == {header}
+
+
+def test_failed_pdf_table_extraction_keeps_page_text():
+    class BrokenTable:
+        bbox = (50, 50, 500, 300)
+
+        def extract(self):
+            raise ValueError("could not read table")
+
+    class EmptyPage:
+        def extract_words(self, extra_attrs=None):
+            return []
+
+    class Page:
+        def find_tables(self):
+            return [BrokenTable()]
+
+        def outside_bbox(self, bbox):
+            return EmptyPage()
+
+        def extract_words(self, extra_attrs=None):
+            return [{"text": "Keep this", "top": 75, "size": 10}]
+
+    assert _extract_page_blocks(Page(), 10, ConversionConfig(), [], "sample") == [
+        (75.0, "text", "Keep this")
+    ]
 
 
 class TestUniqueXrefs:

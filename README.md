@@ -70,16 +70,17 @@ python --version
 
 ### 2. Install required libraries
 
-Open a terminal in this folder and run:
+From a clone, install the package and its command-line entry point:
 
 ```bash
-pip install -r requirements_extract.txt
+python -m pip install .
+pdf-docx-to-markdown --version
 ```
 
-Or, from a clone:
+To run `pdf_docx_to_markdown.py` directly, you can install just its dependencies:
 
 ```bash
-pip install -e ".[dev]"
+python -m pip install -r requirements_extract.txt
 ```
 
 | Package | Purpose |
@@ -88,8 +89,6 @@ pip install -e ".[dev]"
 | `pdfplumber` | Extracts text and tables from PDFs |
 | `python-docx` | Converts Word `.docx` files without AI dependencies |
 | `tqdm` | Displays a terminal progress bar |
-
-> Note: Total dependency download is under 50 MB.
 
 ---
 
@@ -113,37 +112,47 @@ On the first run, setup can take a few minutes.
 
 ### Option B - Command line
 
-Convert all PDF/DOCX files in the **current directory**:
+The examples use the installed command. You can also use `python pdf_docx_to_markdown.py` from a clone.
+
+Convert all PDF and DOCX files in the current directory:
 
 ```bash
-python pdf_docx_to_markdown.py -y
+pdf-docx-to-markdown -y
 ```
 
 Convert a specific file:
 
 ```bash
-python pdf_docx_to_markdown.py "path/to/file.pdf"
+pdf-docx-to-markdown "path/to/file.pdf"
 ```
 
 Convert a specific file to a custom output folder:
 
 ```bash
-python pdf_docx_to_markdown.py "path/to/file.pdf" -o "path/to/output/"
+pdf-docx-to-markdown "path/to/file.pdf" -o "path/to/output/"
+```
+
+Preview a recursive conversion and its output paths:
+
+```bash
+pdf-docx-to-markdown -r -n -o "path/to/output/"
 ```
 
 | Flag | Meaning |
 |---|---|
 | `-o`, `--output-dir` | Output folder (default: `./md_output/`) |
-| `-r`, `--recursive` | In batch mode, include subfolders |
-| `-n`, `--dry-run` | List files that would be converted |
+| `-r`, `--recursive` | Include subfolders and mirror their paths under the output directory |
+| `-n`, `--dry-run` | Preview source and destination paths |
 | `-y`, `--yes` | Do not prompt between files |
 | `-v`, `--verbose` | Debug logging |
-| `-q`, `--quiet` | Errors only |
+| `-q`, `--quiet` | Show only errors and skip prompts |
 | `--h1-threshold`, `--h2-threshold`, `--h3-threshold` | PDF heading font-size gaps (pt) |
 | `--font-sample-pages` | Pages sampled to detect body font size |
 | `--version` | Print version |
 
-Without `-y`, batch mode asks `Continue? [Y/n]` between files (Enter = yes). The prompt is skipped when stdin is not a terminal.
+In an interactive terminal, batch mode asks `Continue? [Y/n]` between files (Enter = yes). Use `-y` for unattended runs.
+
+For example, `-r` writes `team-a/report.pdf` and `team-b/report.docx` to `md_output/team-a/report.md` and `md_output/team-b/report.md`. If `report.pdf` and `report.docx` are in the same folder, the batch skips both and reports a conflict. Rename one input or run each separately with a different `-o` directory. Other files continue, and the command exits with status `1` when a conversion fails or a conflict is found. Rerunning a conversion replaces the Markdown at its destination.
 
 ---
 
@@ -236,11 +245,19 @@ This tool aims to be practical, lightweight, and local-first. It is not trying t
 
 ## License
 
-MIT
+The repository is MIT-licensed. PyMuPDF is available under the AGPL or a commercial license from Artifex. [PyMuPDF licensing](https://pymupdf.readthedocs.io/en/latest/about.html#license-and-copyright)
 
 ---
 
-## Support / Contact
+## Contributing
 
-- Bug reports and feature requests: open a GitHub Issue
-- Questions and ideas: use GitHub Discussions
+Run the same checks as CI from the repository directory:
+
+```bash
+python -m pip install -e ".[dev]"
+python -m ruff check pdf_docx_to_markdown.py tests
+python -m pytest --tb=short -q
+python -m mypy pdf_docx_to_markdown.py --ignore-missing-imports
+```
+
+For conversion bugs, include the command, tool and Python versions, and a small sample you can share publicly. [Open a GitHub issue](https://github.com/Budzogan/pdf-docx-to-markdown/issues/new/choose)

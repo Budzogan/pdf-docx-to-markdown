@@ -82,7 +82,7 @@ if not exist ".venv\Scripts\python.exe" (
 set "VPY=.venv\Scripts\python.exe"
 
 echo Checking / installing required libraries...
-"%VPY%" -c "import fitz, pdfplumber, docx, tqdm" >nul 2>&1
+"%VPY%" -c "import pymupdf, pdfplumber, docx, tqdm" >nul 2>&1
 if errorlevel 1 (
     "%VPY%" -m pip install -r requirements_extract.txt --quiet --no-warn-script-location
     if errorlevel 1 (

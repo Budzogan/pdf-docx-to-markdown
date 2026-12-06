@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import os
 import re
+import stat
 import sys
 import time
 from collections import Counter
@@ -10,10 +13,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
-import fitz  # PyMuPDF - for image extraction from PDFs
 import pdfplumber  # For text + table extraction from PDFs
+import pymupdf  # For image extraction from PDFs
 from docx import Document  # python-docx - for DOCX conversion
+from docx.opc.constants import RELATIONSHIP_TYPE
 from docx.oxml.ns import qn
 from tqdm import tqdm
 
@@ -65,6 +70,7 @@ class ConversionConfig:
     heading3_threshold: int = 2
     font_sample_pages: int = 20
     output_dir: Path | None = None
+    show_progress: bool = True
 
 
 _DEFAULT_CONFIG = ConversionConfig()
@@ -74,22 +80,33 @@ def _default_output_dir() -> Path:
     return Path.cwd() / "md_output"
 
 
+def _source_size(source: Path) -> int:
+    info = source.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"Not a regular file: {source}")
+    return info.st_size
+
+
+def _supported_file_type(source: Path) -> bool:
+    if source.suffix.lower() in SUPPORTED_EXTENSIONS:
+        return True
+    logger.error(
+        "Unsupported file type '%s'. Supported: %s",
+        source.suffix,
+        ", ".join(sorted(SUPPORTED_EXTENSIONS)),
+    )
+    return False
+
+
 def convert_document_to_markdown(
     input_path: str | Path,
     output_dir: str | Path | None = None,
     config: ConversionConfig | None = None,
 ) -> str | None:
     cfg = config or _DEFAULT_CONFIG
-    source = Path(input_path).expanduser().resolve()
-    if not source.exists():
-        raise FileNotFoundError(f"File not found: {source}")
-
-    if source.suffix.lower() not in SUPPORTED_EXTENSIONS:
-        logger.error(
-            "Unsupported file type '%s'. Supported: %s",
-            source.suffix,
-            ", ".join(sorted(SUPPORTED_EXTENSIONS)),
-        )
+    source = Path(input_path).expanduser().absolute()
+    source_size = _source_size(source)
+    if not _supported_file_type(source):
         return None
 
     if output_dir:
@@ -100,7 +117,7 @@ def convert_document_to_markdown(
         effective_output = _default_output_dir()
     effective_output.mkdir(parents=True, exist_ok=True)
 
-    file_size_mb = source.stat().st_size / (1024 * 1024)
+    file_size_mb = source_size / (1024 * 1024)
     logger.info(
         "\n%s\n  File    : %s\n  Size    : %.2f MB\n  Started : %s\n%s",
         "=" * 60,
@@ -116,7 +133,7 @@ def convert_document_to_markdown(
         markdown_content = _convert_pdf(source, effective_output, cfg)
     else:
         logger.info("  Processing DOCX...")
-        markdown_content = _convert_with_python_docx(source, effective_output)
+        markdown_content = _convert_with_python_docx(source, effective_output, cfg)
 
     elapsed = time.time() - t_start
 
@@ -144,14 +161,27 @@ def convert_document_to_markdown(
 
 
 def _yaml_frontmatter(source: Path, extra: dict[str, Any] | None = None) -> str:
-    lines = ["---", f"source: {source.name}"]
+    filename = json.dumps(source.name, ensure_ascii=False)
+    # YAML treats some Unicode characters that JSON stores literally as line breaks.
+    filename = re.sub(
+        r"[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]",
+        lambda match: f"\\u{ord(match[0]):04x}",
+        filename,
+    )
+    lines = ["---", f"source: {filename}"]
     if extra:
         for key, value in extra.items():
             lines.append(f"{key}: {value}")
     lines.append(f"extracted: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
     lines.append("---")
     lines.append("")
+    lines.append("")
     return "\n".join(lines)
+
+
+def _markdown_image(stem: str, filename: str, alt: str) -> str:
+    destination = quote(f"{stem}_images/{filename}", errors="surrogateescape")
+    return f"![{alt}]({destination})"
 
 
 def _image_extension(content_type: str) -> str | None:
@@ -169,14 +199,16 @@ def _image_extension(content_type: str) -> str | None:
     return None
 
 
-def _convert_with_python_docx(source: Path, target_dir: Path) -> str | None:
+def _convert_with_python_docx(
+    source: Path, target_dir: Path, cfg: ConversionConfig
+) -> str | None:
     """Convert DOCX using python-docx - lightweight, no AI/ML dependencies."""
     try:
         from docx.table import Table
         from docx.text.paragraph import Paragraph
 
         doc = Document(str(source))
-        md_lines: list[str] = []
+        md_blocks: list[str] = []
 
         heading_map: dict[str, str] = {
             "Title": "# ",
@@ -191,26 +223,20 @@ def _convert_with_python_docx(source: Path, target_dir: Path) -> str | None:
 
         images_dir = target_dir / f"{source.stem}_images"
         image_map: dict[str, str] = {}
-        try:
-            for rel in doc.part.rels.values():
-                if "image" not in rel.reltype:
-                    continue
-                ext = _image_extension(rel.target_part.content_type)
-                if ext is None:
-                    logger.debug(
-                        "Skipping unsupported DOCX image type %s",
-                        rel.target_part.content_type,
-                    )
-                    continue
-                img_data = rel.target_part.blob
-                img_filename = f"img_{len(image_map) + 1}.{ext}"
-                images_dir.mkdir(parents=True, exist_ok=True)
-                (images_dir / img_filename).write_bytes(img_data)
-                image_map[rel.rId] = img_filename
-        except Exception as exc:
-            logger.warning("DOCX image extraction failed: %s", exc)
+        for rel in doc.part.rels.values():
+            if rel.reltype != RELATIONSHIP_TYPE.IMAGE or rel.is_external:
+                continue
+            ext = _image_extension(rel.target_part.content_type)
+            if ext is None:
+                logger.debug("Skipping unsupported DOCX image type %s", rel.target_part.content_type)
+                continue
+            img_filename = f"img_{len(image_map) + 1}.{ext}"
+            images_dir.mkdir(parents=True, exist_ok=True)
+            (images_dir / img_filename).write_bytes(rel.target_part.blob)
+            image_map[rel.rId] = img_filename
 
         list_counters: dict[tuple[str, int], int] = {}
+        list_lines: list[str] = []
         elements = list(doc.element.body)
         for element in tqdm(
             elements,
@@ -218,7 +244,7 @@ def _convert_with_python_docx(source: Path, target_dir: Path) -> str | None:
             unit="el",
             ncols=60,
             ascii=True,
-            disable=len(elements) < 50,
+            disable=not cfg.show_progress or len(elements) < 50,
         ):
             tag = element.tag.split("}")[-1]
 
@@ -229,36 +255,42 @@ def _convert_with_python_docx(source: Path, target_dir: Path) -> str | None:
                 ).strip()
 
                 if not content:
-                    md_lines.append("")
                     continue
 
                 style_name = para.style.name if para.style else ""
                 prefix = heading_map.get(style_name, "")
                 if prefix:
-                    list_counters.clear()
-                    md_lines.append(f"\n{prefix}{content}\n")
-                    continue
-
-                num_pr = _paragraph_num_pr(para, element)
-                if num_pr is not None:
-                    marker = _docx_list_marker(doc, num_pr, list_counters)
-                    md_lines.append(f"{marker}{content}")
-                elif style_name.startswith("List Number"):
-                    key = (style_name, 0)
-                    list_counters[key] = list_counters.get(key, 0) + 1
-                    md_lines.append(f"{list_counters[key]}. {content}")
-                elif style_name.startswith("List Bullet"):
-                    md_lines.append(f"- {content}")
+                    block = f"{prefix}{content}"
                 else:
-                    list_counters.clear()
-                    md_lines.append(content)
-
+                    num_pr = _paragraph_num_pr(para, element)
+                    if num_pr is not None:
+                        marker = _docx_list_marker(doc, num_pr, list_counters)
+                        list_lines.append(f"{marker}{content}")
+                        continue
+                    if style_name.startswith("List Number"):
+                        key = (style_name, 0)
+                        list_counters[key] = list_counters.get(key, 0) + 1
+                        list_lines.append(f"{list_counters[key]}. {content}")
+                        continue
+                    if style_name.startswith("List Bullet"):
+                        list_lines.append(f"- {content}")
+                        continue
+                    block = content
             elif tag == "tbl":
-                list_counters.clear()
                 table = Table(element, doc)
-                md_lines.append("")
-                md_lines.extend(_docx_table_to_markdown(table, doc))
-                md_lines.append("")
+                block = "\n".join(_docx_table_to_markdown(table, doc))
+            else:
+                continue
+
+            if list_lines:
+                md_blocks.append("\n".join(list_lines))
+                list_lines.clear()
+            list_counters.clear()
+            if block:
+                md_blocks.append(block)
+
+        if list_lines:
+            md_blocks.append("\n".join(list_lines))
 
         if image_map:
             logger.info("  Extracted %d image(s) to %s", len(image_map), images_dir)
@@ -268,7 +300,7 @@ def _convert_with_python_docx(source: Path, target_dir: Path) -> str | None:
             except OSError:
                 pass
 
-        body = "\n".join(md_lines)
+        body = "\n\n".join(md_blocks)
         return _yaml_frontmatter(source) + body
     except Exception as e:
         logger.error("python-docx conversion failed: %s", e)
@@ -419,10 +451,9 @@ def _format_docx_run(
         img_filename = image_map.get(rel_id) if rel_id else None
         if not img_filename:
             continue
-        rel_path = f"{source_stem}_images/{img_filename}"
         if bits and not bits[-1].endswith((" ", "\n")):
             bits.append(" ")
-        bits.append(f"![{img_filename}]({rel_path})")
+        bits.append(_markdown_image(source_stem, img_filename, img_filename))
         bits.append(" ")
     return "".join(bits)
 
@@ -469,7 +500,7 @@ def _unique_image_xrefs(image_list: list[Any]) -> list[Any]:
 
 
 def _extract_pdf_page_images(
-    fitz_doc: Any,
+    image_doc: Any,
     page: Any,
     page_num: int,
     images_dir: Path,
@@ -492,7 +523,7 @@ def _extract_pdf_page_images(
             )
             continue
         try:
-            base_image = fitz_doc.extract_image(xref)
+            base_image = image_doc.extract_image(xref)
         except Exception as exc:
             logger.warning(
                 "Failed to extract image xref=%s on page %s: %s",
@@ -532,24 +563,26 @@ def _convert_pdf(
         page_image_blocks: dict[int, list[tuple[float, str]]] = {}
         image_count = 0
 
-        with fitz.open(str(source)) as fitz_doc:
-            total_pages = len(fitz_doc)
+        with pymupdf.open(str(source)) as image_doc:
+            total_pages = len(image_doc)
             for page_num in tqdm(
                 range(total_pages),
                 desc="  [1/2] Extracting images",
                 unit="pg",
                 ncols=60,
                 ascii=True,
+                disable=not cfg.show_progress,
             ):
-                page = fitz_doc[page_num]
+                page = image_doc[page_num]
                 image_blocks, written = _extract_pdf_page_images(
-                    fitz_doc, page, page_num, images_dir
+                    image_doc, page, page_num, images_dir
                 )
                 page_image_blocks[page_num] = image_blocks
                 image_count += written
 
         scanned_page_count = 0
         pages_blocks: list[list[tuple[float, str, str]]] = []
+        pages_margins: list[dict[int, tuple[str, str]]] = []
 
         with pdfplumber.open(str(source)) as pdf:
             body_font_size = _detect_body_font_size_from_pdf(pdf, cfg.font_sample_pages)
@@ -560,6 +593,7 @@ def _convert_pdf(
                 ncols=60,
                 total=total_pages,
                 ascii=True,
+                disable=not cfg.show_progress,
             ):
                 page_blocks = _extract_page_blocks(
                     page,
@@ -569,29 +603,17 @@ def _convert_pdf(
                     source.stem,
                 )
                 pages_blocks.append(page_blocks)
+                pages_margins.append(_pdf_margin_lines(page, page_blocks))
 
-        repeating = _detect_repeating_lines(
-            [[c for _, kind, c in blocks if kind == "text"] for blocks in pages_blocks]
-        )
+        repeating = _detect_repeating_lines([list(margins.values()) for margins in pages_margins])
 
         md_parts: list[str] = []
-        for page_num, page_blocks in enumerate(pages_blocks):
-            filtered: list[tuple[float, str, str]] = []
-            has_text = False
-            has_table = False
-            has_image = False
-            for y, kind, content in page_blocks:
-                if kind == "text":
-                    if _plain_line(content) in repeating:
-                        continue
-                    has_text = True
-                elif kind == "table":
-                    has_table = True
-                elif kind == "image":
-                    has_image = True
-                filtered.append((y, kind, content))
-
-            if has_image and not has_text and not has_table:
+        for page_num, (page_blocks, margins) in enumerate(zip(pages_blocks, pages_margins)):
+            filtered = [
+                block for index, block in enumerate(page_blocks)
+                if margins.get(index) not in repeating
+            ]
+            if {kind for _, kind, _ in filtered} == {"image"}:
                 scanned_page_count += 1
 
             body = _blocks_to_markdown(filtered)
@@ -660,28 +682,33 @@ def _detect_body_font_size(source: Path, sample_pages: int = 20) -> int:
         return 10
 
 
-def _plain_line(text: str) -> str:
-    return re.sub(r"^#{1,6}\s*", "", text).strip()
+def _pdf_margin_lines(
+    page: Any, blocks: list[tuple[float, str, str]]
+) -> dict[int, tuple[str, str]]:
+    """Identify text in the top and bottom page margins by block index."""
+    _, top, _, bottom = page.bbox
+    margin = min((bottom - top) / 10, 54)
+    lines = {}
+    for index, (y, kind, content) in enumerate(blocks):
+        if kind != "text" or "\n" in content:
+            continue
+        text = re.sub(r"^#{1,6}\s+", "", content).strip()
+        if len(text) < 4:
+            continue
+        if top <= y <= top + margin:
+            lines[index] = ("top", text)
+        elif bottom - margin <= y <= bottom:
+            lines[index] = ("bottom", text)
+    return lines
 
 
-def _detect_repeating_lines(pages_lines: list[list[str]]) -> set[str]:
-    """Return header/footer lines that repeat across many pages."""
-    n = len(pages_lines)
-    if n < 3:
-        return set()
-    candidates: Counter[str] = Counter()
-    for lines in pages_lines:
-        plains = [_plain_line(line) for line in lines if _plain_line(line)]
-        edge: list[str] = []
-        if plains:
-            edge.extend(plains[:2])
-            if len(plains) > 2:
-                edge.extend(plains[-2:])
-        for text in dict.fromkeys(edge):
-            if len(text) >= 4:
-                candidates[text] += 1
-    threshold = max(3, int(n * 0.5))
-    return {text for text, count in candidates.items() if count >= threshold}
+def _detect_repeating_lines(
+    pages_lines: list[list[tuple[str, str]]],
+) -> set[tuple[str, str]]:
+    """Count each margin line once per page and keep top and bottom distinct."""
+    candidates = Counter(line for lines in pages_lines for line in set(lines))
+    threshold = max(3, (len(pages_lines) + 1) // 2)
+    return {line for line, count in candidates.items() if count >= threshold}
 
 
 def _extract_text_lines_with_headings(
@@ -754,15 +781,14 @@ def _extract_page_blocks(
     for table in found_tables:
         try:
             bbox = table.bbox
-            table_bboxes.append(bbox)
             data = table.extract()
         except Exception as exc:
             logger.debug("Table extract failed: %s", exc)
             continue
-        if data:
-            md = _table_to_markdown(data)
-            if md:
-                blocks.append((float(bbox[1]), "table", md))
+        md = _table_to_markdown(data)
+        if md:
+            table_bboxes.append(bbox)
+            blocks.append((float(bbox[1]), "table", md))
 
     filtered_page = page
     for bbox in table_bboxes:
@@ -776,8 +802,7 @@ def _extract_page_blocks(
             blocks.append((y, "text", text))
 
     for y, filename in image_blocks:
-        rel_path = f"{source_stem}_images/{filename}"
-        blocks.append((y, "image", f"![Image]({rel_path})"))
+        blocks.append((y, "image", _markdown_image(source_stem, filename, "Image")))
 
     return blocks
 
@@ -800,24 +825,15 @@ def _blocks_to_markdown(blocks: list[tuple[float, str, str]]) -> str:
 
 def _table_to_markdown(table: list[list[str | None]] | None) -> str:
     """Convert a pdfplumber table (list of lists) to markdown table format."""
-    if not table:
+    if not table or not any(cell is not None and str(cell).strip() for row in table for cell in row):
         return ""
 
-    clean: list[list[str]] = []
+    width = max(map(len, table))
+    lines = []
     for row in table:
-        clean.append([_escape_markdown_cell(cell) for cell in row])
-
-    if not clean:
-        return ""
-
-    lines: list[str] = []
-    lines.append("| " + " | ".join(clean[0]) + " |")
-    lines.append("| " + " | ".join(["---"] * len(clean[0])) + " |")
-
-    for clean_row in clean[1:]:
-        while len(clean_row) < len(clean[0]):
-            clean_row.append("")
-        lines.append("| " + " | ".join(clean_row[: len(clean[0])]) + " |")
+        cells = [_escape_markdown_cell(cell) for cell in row] + [""] * (width - len(row))
+        lines.append("| " + " | ".join(cells) + " |")
+    lines.insert(1, "| " + " | ".join(["---"] * width) + " |")
 
     return "\n".join(lines)
 
@@ -879,27 +895,67 @@ def _escape_markdown_cell(cell: str | None) -> str:
     return text
 
 
-def _collect_files(root: Path, recursive: bool = False) -> list[Path]:
+def _collect_files(
+    root: Path, recursive: bool = False, output_dir: Path | None = None
+) -> list[Path]:
     """Collect convertible files from *root*, optionally recursing."""
-    if recursive:
-        files: list[Path] = []
-        for path in root.rglob("*"):
-            if not path.is_file() or path.suffix.lower() not in SUPPORTED_EXTENSIONS:
-                continue
-            try:
-                relative_parts = path.relative_to(root).parts[:-1]
-            except ValueError:
-                relative_parts = ()
-            if any(part in SKIP_DIR_NAMES or part.startswith(".") for part in relative_parts):
-                continue
-            files.append(path)
-        return sorted(files)
+    files = []
+    for folder, subdirs, names in os.walk(root, onerror=logger.warning):
+        directory = Path(folder)
+        subdirs[:] = [
+            name for name in subdirs
+            if recursive
+            and name not in SKIP_DIR_NAMES
+            and not name.startswith(".")
+            and directory / name != output_dir
+        ]
+        for name in names:
+            path = directory / name
+            if (
+                not name.startswith("~$")
+                and path.suffix.lower() in SUPPORTED_EXTENSIONS
+                and path.is_file()
+            ):
+                files.append(path)
+    return sorted(files)
 
-    return sorted(
-        path
-        for path in root.iterdir()
-        if path.suffix.lower() in SUPPORTED_EXTENSIONS and path.is_file()
-    )
+
+def _batch_collisions(jobs: list[tuple[Path, Path]]) -> set[Path]:
+    """Find documents whose output paths overlap with another document or folder."""
+    stems = Counter(str(target / source.stem).casefold() for source, target in jobs)
+    directories = {
+        str(directory).casefold()
+        for _, target in jobs
+        for directory in (target, *target.parents)
+    }
+    return {
+        source for source, target in jobs
+        if stems[str(target / source.stem).casefold()] > 1
+        or str(target / f"{source.stem}.md").casefold() in directories
+        or str(target / f"{source.stem}_images").casefold() in directories
+    }
+
+
+def _process_cli_file(
+    source: Path, target: Path, cfg: ConversionConfig, dry_run: bool
+) -> bool:
+    try:
+        if not dry_run:
+            return convert_document_to_markdown(source, target, config=cfg) is not None
+
+        size_mb = _source_size(source) / (1024 * 1024)
+        if not _supported_file_type(source):
+            return False
+        logger.info(
+            "  [dry-run] Would convert: %s -> %s (%.2f MB)",
+            source,
+            target / f"{source.stem}.md",
+            size_mb,
+        )
+        return True
+    except OSError as exc:
+        logger.error("Could not convert %s: %s", source, exc)
+        return False
 
 
 def _should_prompt_between_files(assume_yes: bool) -> bool:
@@ -911,7 +967,10 @@ def _should_prompt_between_files(assume_yes: bool) -> bool:
 
 def _prompt_continue(next_name: str, remaining: int) -> bool:
     print(f"  Next: {next_name}  ({remaining} file(s) remaining)")
-    answer = input("  Continue? [Y/n]: ").strip().lower()
+    try:
+        answer = input("  Continue? [Y/n]: ").strip().lower()
+    except EOFError:
+        return False
     return answer in {"", "y", "yes"}
 
 
@@ -936,13 +995,13 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "-r",
         "--recursive",
         action="store_true",
-        help="In batch mode, recurse into subdirectories.",
+        help="In batch mode, convert subdirectories and preserve their paths in the output.",
     )
     parser.add_argument(
         "-n",
         "--dry-run",
         action="store_true",
-        help="List files that would be converted without actually converting.",
+        help="Preview input and output paths without writing files.",
     )
     parser.add_argument(
         "-y",
@@ -1016,61 +1075,63 @@ def main(argv: list[str] | None = None) -> int:
         heading2_threshold=args.h2_threshold,
         heading3_threshold=args.h3_threshold,
         font_sample_pages=args.font_sample_pages,
+        show_progress=not args.quiet,
     )
 
-    output_dir = Path(args.output_dir) if args.output_dir else _default_output_dir()
+    try:
+        return _run_cli(args, cfg)
+    except KeyboardInterrupt:
+        logger.error("Stopped by user.")
+        return 130
+    except OSError as exc:
+        logger.error("Conversion failed: %s", exc)
+        return 1
+
+
+def _run_cli(args: argparse.Namespace, cfg: ConversionConfig) -> int:
+    output_dir = Path(args.output_dir).expanduser().resolve() if args.output_dir else _default_output_dir()
     batch_start = time.time()
     batch_root = Path.cwd()
 
     if args.file:
-        if args.dry_run:
-            source = Path(args.file).expanduser().resolve()
-            if not source.exists():
-                logger.error("File not found: %s", source)
-                return 1
-            if source.suffix.lower() not in {".pdf", ".docx"}:
-                logger.error(
-                    "Unsupported file type: %s (expected .pdf or .docx)", source.name
-                )
-                return 1
-            size_mb = source.stat().st_size / (1024 * 1024)
-            logger.info("  [dry-run] Would convert: %s (%.2f MB)", source.name, size_mb)
-            return 0
-        result = convert_document_to_markdown(args.file, output_dir, config=cfg)
-        return 0 if result else 1
+        source = Path(args.file).expanduser().absolute()
+        return 0 if _process_cli_file(source, output_dir, cfg, args.dry_run) else 1
 
-    files = _collect_files(batch_root, recursive=args.recursive)
+    files = _collect_files(batch_root, recursive=args.recursive, output_dir=output_dir)
     if not files:
         logger.info("No .docx or .pdf files found in %s", batch_root)
         return 0
 
-    if args.dry_run:
-        logger.info("\n[dry-run] %d file(s) would be converted:\n", len(files))
-        total_size = 0.0
-        for path in files:
-            size_mb = path.stat().st_size / (1024 * 1024)
-            total_size += size_mb
-            rel = path.relative_to(batch_root) if path.is_relative_to(batch_root) else path
-            logger.info("  %-50s  %.2f MB", rel, size_mb)
-        logger.info("\n  Total: %.2f MB across %d file(s)", total_size, len(files))
-        return 0
+    jobs = [(source, output_dir / source.parent.relative_to(batch_root)) for source in files]
+    collisions = _batch_collisions(jobs)
+    for source, target in jobs:
+        if source in collisions:
+            logger.error(
+                "Output path conflict for %s (destination %s). Rename the source or convert it separately with -o.",
+                source.relative_to(batch_root),
+                target / f"{source.stem}.md",
+            )
+    jobs = [(source, target) for source, target in jobs if source not in collisions]
 
-    logger.info("\nFound %d file(s) to convert.", len(files))
-    ok, failed = 0, 0
-    prompt = _should_prompt_between_files(args.yes)
+    logger.info("\nFound %d file(s) to convert.", len(jobs))
+    ok, failed = 0, len(collisions)
+    prompt = not (args.quiet or args.dry_run) and _should_prompt_between_files(args.yes)
 
-    for i, file in enumerate(files):
-        result = convert_document_to_markdown(file, output_dir, config=cfg)
-        if result:
+    for i, (source, target) in enumerate(jobs):
+        if _process_cli_file(source, target, cfg, args.dry_run):
             ok += 1
         else:
             failed += 1
 
-        if i < len(files) - 1 and prompt:
-            remaining = len(files) - i - 1
-            if not _prompt_continue(files[i + 1].name, remaining):
+        if i < len(jobs) - 1 and prompt:
+            remaining = len(jobs) - i - 1
+            if not _prompt_continue(str(jobs[i + 1][0].relative_to(batch_root)), remaining):
                 print("\n  Stopped by user.")
                 break
+
+    if args.dry_run:
+        logger.info("\n[dry-run] %d ready, %d failed", ok, failed)
+        return 1 if failed else 0
 
     total_elapsed = time.time() - batch_start
     mins, secs = divmod(int(total_elapsed), 60)
@@ -1087,14 +1148,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except FileNotFoundError as exc:
-        logger.error("ERROR: %s", exc)
-        sys.exit(1)
-    except KeyboardInterrupt:
-        print("\nStopped by user.")
-        sys.exit(130)
-    except Exception as exc:
-        logger.error("ERROR: Unexpected failure: %s", exc)
-        sys.exit(1)
+    sys.exit(main())

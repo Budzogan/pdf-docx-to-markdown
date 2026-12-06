@@ -1,12 +1,17 @@
 """Integration tests using small in-memory PDF and DOCX files."""
 
+import json
 import logging
+import random
 import struct
 import zlib
+from io import BytesIO
 from pathlib import Path
+from urllib.parse import unquote
 
-import fitz  # PyMuPDF
+import pymupdf
 from docx import Document
+from docx.opc.constants import RELATIONSHIP_TYPE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
@@ -14,9 +19,8 @@ from pdf_docx_to_markdown import ConversionConfig, convert_document_to_markdown
 
 
 def _make_png(width: int = 40, height: int = 40) -> bytes:
-    raw = b""
-    for _ in range(height):
-        raw += b"\x00" + (b"\xff\x00\x00" * width)
+    rng = random.Random(0)
+    raw = b"".join(b"\x00" + rng.randbytes(3 * width) for _ in range(height))
     compressed = zlib.compress(raw)
 
     def chunk(ctype: bytes, data: bytes) -> bytes:
@@ -33,7 +37,7 @@ def _make_png(width: int = 40, height: int = 40) -> bytes:
 
 def _make_simple_pdf(path: Path) -> None:
     """Create a minimal single-page PDF with text."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((72, 72), "Hello PDF World", fontsize=12)
     page.insert_text((72, 120), "This is body text.", fontsize=10)
@@ -51,9 +55,9 @@ def _make_simple_docx(path: Path) -> None:
 
 def _make_image_only_pdf(path: Path) -> None:
     """Create a PDF with an image but no text (simulates scanned page)."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
-    page.insert_image(fitz.Rect(50, 50, 200, 200), stream=_make_png(40, 40))
+    page.insert_image(pymupdf.Rect(50, 50, 200, 200), stream=_make_png(40, 40))
     doc.save(str(path))
     doc.close()
 
@@ -96,7 +100,7 @@ class TestPDFConversion:
 
         content = Path(result).read_text(encoding="utf-8")
         assert content.startswith("---")
-        assert "source: meta.pdf" in content
+        assert 'source: "meta.pdf"' in content
         assert "pages:" in content
 
     def test_missing_file_raises(self, tmp_path: Path):
@@ -139,17 +143,34 @@ class TestPDFConversion:
 
     def test_duplicate_xref_writes_once(self, tmp_path: Path):
         pdf_path = tmp_path / "dup.pdf"
-        doc = fitz.open()
+        doc = pymupdf.open()
         page = doc.new_page()
         png = _make_png(40, 40)
-        page.insert_image(fitz.Rect(50, 50, 150, 150), stream=png)
+        xref = page.insert_image(pymupdf.Rect(50, 50, 150, 150), stream=png)
+        page.insert_image(pymupdf.Rect(170, 50, 270, 150), xref=xref)
         page.insert_text((72, 220), "Caption", fontsize=12)
         doc.save(str(pdf_path))
         doc.close()
 
         convert_document_to_markdown(pdf_path, tmp_path)
-        images = list((tmp_path / "dup_images").glob("*")) if (tmp_path / "dup_images").exists() else []
-        assert len(images) <= 1
+        assert len(list((tmp_path / "dup_images").iterdir())) == 1
+
+    def test_repeated_headers_are_removed_only_from_the_margin(self, tmp_path: Path):
+        source = tmp_path / "report.pdf"
+        with pymupdf.open() as pdf:
+            for index in range(3):
+                page = pdf.new_page()
+                page.insert_text((72, 32), "Project status")
+                page.insert_text((72, 155), "Project status")
+                page.insert_text((72, 190), f"Unique text for page {index + 1}")
+            pdf.save(source)
+
+        result = convert_document_to_markdown(source, tmp_path)
+
+        assert result is not None
+        content = Path(result).read_text(encoding="utf-8")
+        assert content.count("Project status") == 3
+        assert content.count("Unique text for page") == 3
 
 
 class TestDOCXConversion:
@@ -166,7 +187,43 @@ class TestDOCXConversion:
         assert "Test Heading" in content
         assert "test paragraph" in content
         assert content.startswith("---")
-        assert "source: sample.docx" in content
+        assert 'source: "sample.docx"' in content
+
+    def test_paragraph_and_list_boundaries_render_as_separate_blocks(self, tmp_path: Path):
+        source = tmp_path / "paragraphs.docx"
+        doc = Document()
+        doc.add_paragraph("First paragraph.")
+        doc.add_paragraph("Second paragraph.")
+        doc.add_paragraph("First item", style="List Number")
+        doc.add_paragraph("Second item", style="List Number")
+        doc.add_paragraph("Closing paragraph.")
+        doc.save(source)
+
+        result = convert_document_to_markdown(source, tmp_path)
+
+        assert result is not None
+        content = Path(result).read_text(encoding="utf-8")
+        assert content.endswith(
+            "First paragraph.\n\nSecond paragraph.\n\n"
+            "1. First item\n2. Second item\n\nClosing paragraph."
+        )
+
+    def test_image_link_and_metadata_support_special_characters(self, tmp_path: Path):
+        source = tmp_path / "[Notes] #1 (50%).docx"
+        doc = Document()
+        doc.part.relate_to("https://example.com/image.png", RELATIONSHIP_TYPE.IMAGE, is_external=True)
+        image = _make_png()
+        doc.add_picture(BytesIO(image))
+        doc.save(source)
+
+        result = convert_document_to_markdown(source, tmp_path)
+
+        assert result is not None
+        content = Path(result).read_text(encoding="utf-8")
+        assert json.loads(content.splitlines()[1].removeprefix("source: ")) == source.name
+        destination = "%5BNotes%5D%20%231%20%2850%25%29_images/img_1.png"
+        assert f"![img_1.png]({destination})" in content
+        assert (tmp_path / unquote(destination)).read_bytes() == image
 
     def test_docx_heading_becomes_markdown_heading(self, tmp_path: Path):
         docx_path = tmp_path / "headings.docx"
