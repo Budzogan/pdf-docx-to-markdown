@@ -67,13 +67,6 @@ python -m mypy pdf_docx_to_markdown.py --ignore-missing-imports
 
 For reports, include the command, tool and Python versions, and a synthetic or publicly shareable input. [Open an issue](https://github.com/Budzogan/pdf-docx-to-markdown/issues/new/choose).
 
-## Handover for the next AI
-
-- Start at [pdf_docx_to_markdown.py](pdf_docx_to_markdown.py). `convert_document_to_markdown` is the callable entry point. `main` and `_run_cli` handle arguments and path mapping. The Windows launcher, installed command and direct script use the same converter.
-- Preserve unattended batch behavior, UTF-8 source metadata and relative image links. Check directory recursion, destination collisions, individual failures and dry-run behavior in [test_cli.py](tests/test_cli.py).
-- For extraction regressions, use the generated fixtures in [test_conversion.py](tests/test_conversion.py) and the edge cases in [test_helpers.py](tests/test_helpers.py). Include a small public or synthetic reproduction for any layout fix. The last functional update on `main` before this handover was [4d28937](https://github.com/Budzogan/pdf-docx-to-markdown/commit/4d28937b).
-- Keep this package lightweight and offline at conversion time. OCR and its model setup belong in the companion project. Treat the Windows launcher and the requirements file as supported entry points when updating dependencies.
-
 ## License
 
 The repository is [MIT licensed](LICENSE). PyMuPDF has its own AGPL or commercial licensing terms. [PyMuPDF licensing](https://pymupdf.readthedocs.io/en/latest/about.html#license-and-copyright)
