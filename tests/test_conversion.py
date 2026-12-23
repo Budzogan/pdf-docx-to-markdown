@@ -10,10 +10,11 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import pymupdf
+import pytest
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
 
 from pdf_docx_to_markdown import ConversionConfig, convert_document_to_markdown
 
@@ -331,3 +332,93 @@ class TestDOCXConversion:
         content = Path(result).read_text(encoding="utf-8")
         assert "Left" in content
         assert "Nested" in content
+
+
+def _xml(fragment: str):
+    namespace, _, rest = fragment.partition(">")
+    return parse_xml(f"{namespace} {nsdecls('w')}>{rest}")
+
+
+def _convert_body(doc, tmp_path: Path) -> str:
+    source = tmp_path / "source.docx"
+    doc.save(str(source))
+    result = convert_document_to_markdown(source, tmp_path / "out")
+    assert result is not None
+    return Path(result).read_text(encoding="utf-8").split("---\n\n", 1)[-1]
+
+
+class TestDOCXWrappedContent:
+    @pytest.mark.parametrize(
+        "wrapper",
+        [
+            '<w:ins w:id="1" w:author="a"><w:r><w:t>VALUE</w:t></w:r></w:ins>',
+            '<w:moveTo w:id="1" w:author="a"><w:r><w:t>VALUE</w:t></w:r></w:moveTo>',
+            "<w:sdt><w:sdtContent><w:r><w:t>VALUE</w:t></w:r></w:sdtContent></w:sdt>",
+            '<w:fldSimple w:instr="DATE"><w:r><w:t>VALUE</w:t></w:r></w:fldSimple>',
+            "<w:smartTag><w:r><w:t>VALUE</w:t></w:r></w:smartTag>",
+        ],
+        ids=["insertion", "move", "content-control", "field", "smart-tag"],
+    )
+    def test_wrapped_inline_text_is_kept(self, tmp_path: Path, wrapper: str):
+        doc = Document()
+        paragraph = doc.add_paragraph("before ")
+        paragraph._p.append(_xml(wrapper))
+        paragraph.add_run(" after")
+
+        assert _convert_body(doc, tmp_path) == "before VALUE after"
+
+    def test_deleted_and_moved_away_text_is_left_out(self, tmp_path: Path):
+        doc = Document()
+        paragraph = doc.add_paragraph("kept")
+        paragraph._p.append(
+            _xml('<w:del w:id="1" w:author="a"><w:r><w:delText>gone</w:delText></w:r></w:del>')
+        )
+        paragraph._p.append(
+            _xml('<w:moveFrom w:id="2" w:author="a"><w:r><w:t>moved</w:t></w:r></w:moveFrom>')
+        )
+
+        assert _convert_body(doc, tmp_path) == "kept"
+
+    def test_block_level_content_control_is_kept(self, tmp_path: Path):
+        doc = Document()
+        doc.add_paragraph("first")
+        doc.element.body.sectPr.addprevious(
+            _xml("<w:sdt><w:sdtContent><w:p><w:r><w:t>wrapped</w:t></w:r></w:p></w:sdtContent></w:sdt>")
+        )
+
+        assert _convert_body(doc, tmp_path) == "first\n\nwrapped"
+
+    def test_table_cells_keep_images_links_and_wrapped_text(self, tmp_path: Path):
+        image = _make_png()
+        doc = Document()
+        table = doc.add_table(rows=1, cols=3)
+        table.cell(0, 0).paragraphs[0].add_run().add_picture(BytesIO(image))
+        _add_hyperlink(table.cell(0, 1).paragraphs[0], "Example", "https://example.com")
+        table.cell(0, 2).paragraphs[0]._p.append(
+            _xml('<w:ins w:id="1" w:author="a"><w:r><w:t>inserted</w:t></w:r></w:ins>')
+        )
+
+        assert _convert_body(doc, tmp_path).startswith(
+            "| ![img_1.png](source_images/img_1.png) | [Example](https://example.com) | inserted |"
+        )
+
+    def test_rows_and_cells_inside_content_controls_are_kept(self, tmp_path: Path):
+        doc = Document()
+        table = doc.add_table(rows=2, cols=2)
+        for index, cell in enumerate(c for row in table.rows for c in row.cells):
+            cell.text = f"c{index}"
+        for element in (table.rows[1]._tr, table.rows[0].cells[1]._tc):
+            wrapper = _xml("<w:sdt><w:sdtContent/></w:sdt>")
+            element.addprevious(wrapper)
+            wrapper[0].append(element)
+
+        assert _convert_body(doc, tmp_path) == "| c0 | c1 |\n| --- | --- |\n| c2 | c3 |"
+
+    def test_vertically_merged_cell_repeats_its_text(self, tmp_path: Path):
+        doc = Document()
+        table = doc.add_table(rows=2, cols=2)
+        table.cell(0, 0).merge(table.cell(1, 0)).text = "tall"
+        table.cell(0, 1).text = "a"
+        table.cell(1, 1).text = "b"
+
+        assert _convert_body(doc, tmp_path) == "| tall | a |\n| --- | --- |\n| tall | b |"

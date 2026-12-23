@@ -9,6 +9,7 @@ import stat
 import sys
 import time
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -50,6 +51,12 @@ _CONTENT_TYPE_EXT = {
     "image/webp": "webp",
     "image/svg+xml": "svg",
 }
+# Word wraps live content in these; "w:del" and "w:moveFrom" are deliberately absent.
+_DOCX_WRAPPER_TAGS = frozenset(
+    qn(f"w:{name}")
+    for name in ("ins", "moveTo", "sdt", "sdtContent", "smartTag", "fldSimple", "customXml")
+)
+
 _SKIP_CONTENT_TYPES = {
     "image/x-emf",
     "image/x-wmf",
@@ -237,7 +244,7 @@ def _convert_with_python_docx(
 
         list_counters: dict[tuple[str, int], int] = {}
         list_lines: list[str] = []
-        elements = list(doc.element.body)
+        elements = list(_iter_docx_children(doc.element.body))
         for element in tqdm(
             elements,
             desc="  Processing elements",
@@ -278,7 +285,9 @@ def _convert_with_python_docx(
                     block = content
             elif tag == "tbl":
                 table = Table(element, doc)
-                block = "\n".join(_docx_table_to_markdown(table, doc))
+                block = "\n".join(
+                    _docx_table_to_markdown(table, doc, source.stem, image_map)
+                )
             else:
                 continue
 
@@ -421,8 +430,23 @@ def _to_roman(n: int) -> str:
     return "".join(out)
 
 
-def _format_docx_hyperlink(el: Any, para: Any) -> str:
-    text = "".join((t.text or "") for t in el.findall(".//" + qn("w:t")))
+def _iter_docx_children(element: Any) -> Iterator[Any]:
+    """Yield child elements in document order, looking through wrapper elements."""
+    for child in element:
+        if child.tag in _DOCX_WRAPPER_TAGS:
+            yield from _iter_docx_children(child)
+        else:
+            yield child
+
+
+def _format_docx_hyperlink(
+    el: Any, source_stem: str, image_map: dict[str, str], para: Any
+) -> str:
+    text = "".join(
+        _format_docx_run(child, source_stem, image_map, para)
+        for child in _iter_docx_children(el)
+        if child.tag == qn("w:r")
+    )
     rel_id = el.get(qn("r:id"))
     url = ""
     if rel_id:
@@ -430,8 +454,9 @@ def _format_docx_hyperlink(el: Any, para: Any) -> str:
             url = para.part.rels[rel_id].target_ref
         except (KeyError, AttributeError):
             url = ""
-    if url and text:
-        return f"[{text}]({url})"
+    label = text.strip()
+    if url and label:
+        return text.replace(label, f"[{label}]({url})", 1)
     return text
 
 
@@ -463,16 +488,11 @@ def _extract_docx_paragraph_content(
 ) -> str:
     """Return paragraph content with images and hyperlinks in document order."""
     parts: list[str] = []
-    for child in para._element:
-        tag = child.tag.split("}")[-1]
-        if tag == "hyperlink":
-            parts.append(_format_docx_hyperlink(child, para))
-        elif tag == "r":
+    for child in _iter_docx_children(para._element):
+        if child.tag == qn("w:hyperlink"):
+            parts.append(_format_docx_hyperlink(child, source_stem, image_map, para))
+        elif child.tag == qn("w:r"):
             parts.append(_format_docx_run(child, source_stem, image_map, para))
-    if not parts:
-        for run in para.runs:
-            if run.text:
-                parts.append(run.text)
     return "".join(parts)
 
 
@@ -838,49 +858,62 @@ def _table_to_markdown(table: list[list[str | None]] | None) -> str:
     return "\n".join(lines)
 
 
-def _docx_table_to_markdown(table: Any, doc: Any) -> list[str]:
+def _docx_table_to_markdown(
+    table: Any, doc: Any, source_stem: str, image_map: dict[str, str]
+) -> list[str]:
     """Convert a python-docx Table to markdown lines, handling merged cells and nested tables."""
-    from docx.table import Table as DocxTable
+    rows: list[list[str]] = []
+    above: dict[int, str] = {}  # grid column -> text, for vertically merged cells
 
-    rows = table.rows
+    for tr in _iter_docx_children(table._tbl):
+        if tr.tag != qn("w:tr"):
+            continue
+        skipped = tr.find(f"{qn('w:trPr')}/{qn('w:gridBefore')}")
+        cells = [""] * (int(skipped.get(qn("w:val"), 0)) if skipped is not None else 0)
+        for tc in _iter_docx_children(tr):
+            if tc.tag != qn("w:tc"):
+                continue
+            column = len(cells)
+            if tc.vMerge == "continue":
+                text = above.get(column, "")
+            else:
+                text = _docx_cell_to_markdown(tc, doc, source_stem, image_map)
+            above[column] = text
+            cells.append(text)
+            cells.extend([""] * (tc.grid_span - 1))
+        rows.append(cells)
+
     if not rows:
         return []
 
-    def _dedup_row(row: Any) -> list[str]:
-        seen_ids: set[int] = set()
-        cells: list[str] = []
-        for cell in row.cells:
-            cid = id(cell._element)
-            if cid in seen_ids:
-                cells.append("")
-            else:
-                seen_ids.add(cid)
-                nested = cell._element.findall(qn("w:tbl"))
-                if nested:
-                    parts = [cell.text.strip()]
-                    for ntbl_el in nested:
-                        ntbl = DocxTable(ntbl_el, doc)
-                        nested_lines = _docx_table_to_markdown(ntbl, doc)
-                        parts.append(" ".join(nested_lines))
-                    cells.append(_escape_markdown_cell(" | ".join(p for p in parts if p)))
-                else:
-                    cells.append(_escape_markdown_cell(cell.text))
-        return cells
-
-    header = _dedup_row(rows[0])
-    col_count = len(header)
-    lines: list[str] = []
-    lines.append("| " + " | ".join(header) + " |")
-    lines.append("| " + " | ".join(["---"] * col_count) + " |")
-
-    for row in rows[1:]:
-        cells = _dedup_row(row)
-        while len(cells) < col_count:
-            cells.append("")
-        cells = cells[:col_count]
-        lines.append("| " + " | ".join(cells) + " |")
-
+    col_count = max(map(len, rows))
+    lines = ["| " + " | ".join(row + [""] * (col_count - len(row))) + " |" for row in rows]
+    lines.insert(1, "| " + " | ".join(["---"] * col_count) + " |")
     return lines
+
+
+def _docx_cell_to_markdown(
+    tc: Any, doc: Any, source_stem: str, image_map: dict[str, str]
+) -> str:
+    """Render one table cell: its paragraphs first, then any nested tables."""
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    paragraphs: list[str] = []
+    nested: list[str] = []
+    for child in _iter_docx_children(tc):
+        if child.tag == qn("w:p"):
+            paragraphs.append(
+                _extract_docx_paragraph_content(Paragraph(child, doc), source_stem, image_map).strip()
+            )
+        elif child.tag == qn("w:tbl"):
+            lines = _docx_table_to_markdown(Table(child, doc), doc, source_stem, image_map)
+            nested.append(" ".join(lines))
+
+    text = "\n".join(paragraphs).strip()
+    if nested:
+        text = " | ".join(part for part in (text, *nested) if part)
+    return _escape_markdown_cell(text)
 
 
 def _escape_markdown_cell(cell: str | None) -> str:
