@@ -20,6 +20,7 @@ import pdfplumber  # For text + table extraction from PDFs
 import pymupdf  # For image extraction from PDFs
 from docx import Document  # python-docx - for DOCX conversion
 from docx.opc.constants import RELATIONSHIP_TYPE
+from docx.oxml import parse_xml
 from docx.oxml.ns import qn
 from tqdm import tqdm
 
@@ -56,6 +57,24 @@ _DOCX_WRAPPER_TAGS = frozenset(
     qn(f"w:{name}")
     for name in ("ins", "moveTo", "sdt", "sdtContent", "smartTag", "fldSimple", "customXml")
 )
+
+_DOCX_HEADING_PREFIXES = {
+    "Title": "# ",
+    "Subtitle": "## ",
+    "Heading 1": "# ",
+    "Heading 2": "## ",
+    "Heading 3": "### ",
+    "Heading 4": "#### ",
+    "Heading 5": "##### ",
+    "Heading 6": "###### ",
+}
+_DOCX_NOTE_PARTS = {
+    "footnote": RELATIONSHIP_TYPE.FOOTNOTES,
+    "endnote": RELATIONSHIP_TYPE.ENDNOTES,
+}
+_TEXT_BOX_CONTENT = qn("w:txbxContent")
+_BLIP = qn("a:blip")
+_MC_ALTERNATE_CONTENT = "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent"
 
 _SKIP_CONTENT_TYPES = {
     "image/x-emf",
@@ -206,103 +225,91 @@ def _image_extension(content_type: str) -> str | None:
     return None
 
 
+@dataclass
+class _DocxContext:
+    """What rendering needs besides the element itself. Notes live in their own document part."""
+
+    doc: Any
+    part: Any
+    stem: str
+    images: dict[str, str]  # relationship id in this part -> image filename
+    notes: _DocxNotes
+
+
+class _DocxNotes:
+    """Footnotes and endnotes, numbered in the order in which the text refers to them."""
+
+    def __init__(self) -> None:
+        self.contexts: dict[str, _DocxContext] = {}
+        self.elements: dict[tuple[str, str], Any] = {}
+        self.order: list[tuple[str, str]] = []
+
+    def reference(self, kind: str, note_id: str) -> str:
+        key = (kind, note_id)
+        if key not in self.elements:
+            return ""
+        if key not in self.order:
+            self.order.append(key)
+        return f"[^{self.order.index(key) + 1}]"
+
+    def definitions(self) -> list[str]:
+        blocks: list[str] = []
+        # A note can refer to a further note, so the list may grow while it is read.
+        for number, key in enumerate(self.order, start=1):
+            content = _docx_blocks(self.elements[key], self.contexts[key[0]])
+            text = "\n\n".join(content).replace("\n", "\n    ").replace("\n    \n", "\n\n")
+            blocks.append(f"[^{number}]: {text}")
+        return blocks
+
+
+def _save_docx_images(
+    part: Any, images_dir: Path, first_number: int = 1
+) -> dict[str, str]:
+    """Write the images a document part refers to, and map relationship ids to filenames."""
+    image_map: dict[str, str] = {}
+    for rel in part.rels.values():
+        if rel.reltype != RELATIONSHIP_TYPE.IMAGE or rel.is_external:
+            continue
+        ext = _image_extension(rel.target_part.content_type)
+        if ext is None:
+            logger.debug("Skipping unsupported DOCX image type %s", rel.target_part.content_type)
+            continue
+        img_filename = f"img_{first_number + len(image_map)}.{ext}"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        (images_dir / img_filename).write_bytes(rel.target_part.blob)
+        image_map[rel.rId] = img_filename
+    return image_map
+
+
 def _convert_with_python_docx(
     source: Path, target_dir: Path, cfg: ConversionConfig
 ) -> str | None:
     """Convert DOCX using python-docx - lightweight, no AI/ML dependencies."""
     try:
-        from docx.table import Table
-        from docx.text.paragraph import Paragraph
-
         doc = Document(str(source))
-        md_blocks: list[str] = []
-
-        heading_map: dict[str, str] = {
-            "Title": "# ",
-            "Subtitle": "## ",
-            "Heading 1": "# ",
-            "Heading 2": "## ",
-            "Heading 3": "### ",
-            "Heading 4": "#### ",
-            "Heading 5": "##### ",
-            "Heading 6": "###### ",
-        }
-
         images_dir = target_dir / f"{source.stem}_images"
-        image_map: dict[str, str] = {}
-        for rel in doc.part.rels.values():
-            if rel.reltype != RELATIONSHIP_TYPE.IMAGE or rel.is_external:
-                continue
-            ext = _image_extension(rel.target_part.content_type)
-            if ext is None:
-                logger.debug("Skipping unsupported DOCX image type %s", rel.target_part.content_type)
-                continue
-            img_filename = f"img_{len(image_map) + 1}.{ext}"
-            images_dir.mkdir(parents=True, exist_ok=True)
-            (images_dir / img_filename).write_bytes(rel.target_part.blob)
-            image_map[rel.rId] = img_filename
+        notes = _DocxNotes()
+        context = _DocxContext(
+            doc, doc.part, source.stem, _save_docx_images(doc.part, images_dir), notes
+        )
+        image_count = len(context.images)
 
-        list_counters: dict[tuple[str, int], int] = {}
-        list_lines: list[str] = []
-        elements = list(_iter_docx_children(doc.element.body))
-        for element in tqdm(
-            elements,
-            desc="  Processing elements",
-            unit="el",
-            ncols=60,
-            ascii=True,
-            disable=not cfg.show_progress or len(elements) < 50,
-        ):
-            tag = element.tag.split("}")[-1]
-
-            if tag == "p":
-                para = Paragraph(element, doc)
-                content = _extract_docx_paragraph_content(
-                    para, source.stem, image_map
-                ).strip()
-
-                if not content:
+        for kind, reltype in _DOCX_NOTE_PARTS.items():
+            for rel in doc.part.rels.values():
+                if rel.reltype != reltype or rel.is_external:
                     continue
+                part = rel.target_part
+                images = _save_docx_images(part, images_dir, image_count + 1)
+                image_count += len(images)
+                notes.contexts[kind] = _DocxContext(doc, part, source.stem, images, notes)
+                for element in parse_xml(part.blob).findall(qn(f"w:{kind}")):
+                    notes.elements[kind, element.get(qn("w:id"))] = element
 
-                style_name = para.style.name if para.style else ""
-                prefix = heading_map.get(style_name, "")
-                if prefix:
-                    block = f"{prefix}{content}"
-                else:
-                    numbering = _paragraph_numbering(para)
-                    if numbering is None and style_name.startswith("List Number"):
-                        key = (style_name, 0)
-                        list_counters[key] = list_counters.get(key, 0) + 1
-                        list_lines.append(f"{list_counters[key]}. {content}")
-                        continue
-                    if numbering is None and style_name.startswith("List Bullet"):
-                        list_lines.append(f"- {content}")
-                        continue
-                    if numbering is not None and numbering[0] != "0":
-                        marker = _docx_list_marker(doc, *numbering, list_counters)
-                        list_lines.append(f"{marker}{content}")
-                        continue
-                    block = content
-            elif tag == "tbl":
-                table = Table(element, doc)
-                block = "\n".join(
-                    _docx_table_to_markdown(table, doc, source.stem, image_map)
-                )
-            else:
-                continue
+        md_blocks = _docx_blocks(doc.element.body, context, cfg.show_progress)
+        md_blocks.extend(notes.definitions())
 
-            if list_lines:
-                md_blocks.append("\n".join(list_lines))
-                list_lines.clear()
-            list_counters.clear()
-            if block:
-                md_blocks.append(block)
-
-        if list_lines:
-            md_blocks.append("\n".join(list_lines))
-
-        if image_map:
-            logger.info("  Extracted %d image(s) to %s", len(image_map), images_dir)
+        if image_count:
+            logger.info("  Extracted %d image(s) to %s", image_count, images_dir)
         elif images_dir.exists():
             try:
                 images_dir.rmdir()
@@ -314,6 +321,106 @@ def _convert_with_python_docx(
     except Exception as e:
         logger.error("python-docx conversion failed: %s", e)
         return None
+
+
+def _docx_blocks(
+    container: Any, context: _DocxContext, show_progress: bool = False
+) -> list[str]:
+    """Render the paragraphs and tables of a body, text box or note as Markdown blocks."""
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    md_blocks: list[str] = []
+    list_counters: dict[tuple[str, int], int] = {}
+    list_lines: list[str] = []
+
+    def end_list() -> None:
+        if list_lines:
+            md_blocks.append("\n".join(list_lines))
+            list_lines.clear()
+
+    elements = list(_iter_docx_children(container))
+    for element in tqdm(
+        elements,
+        desc="  Processing elements",
+        unit="el",
+        ncols=60,
+        ascii=True,
+        disable=not show_progress or len(elements) < 50,
+    ):
+        if element.tag == qn("w:tbl"):
+            end_list()
+            list_counters.clear()
+            table = "\n".join(_docx_table_to_markdown(Table(element, context.doc), context))
+            if table:
+                md_blocks.append(table)
+            continue
+        if element.tag != qn("w:p"):
+            continue
+
+        para = Paragraph(element, context.doc)
+        content = _extract_docx_paragraph_content(para, context).strip()
+        if content:
+            style_name = (para.style.name if para.style else "") or ""
+            prefix = _DOCX_HEADING_PREFIXES.get(style_name, "")
+            marker = "" if prefix else _docx_paragraph_marker(para, style_name, context.doc, list_counters)
+            if marker:
+                list_lines.append(f"{marker}{content}")
+            else:
+                end_list()
+                list_counters.clear()
+                md_blocks.append(f"{prefix}{content}")
+
+        boxes = _docx_text_box_blocks(element, context)
+        if boxes:
+            end_list()
+            md_blocks.extend(boxes)
+
+    end_list()
+    return md_blocks
+
+
+def _docx_paragraph_marker(
+    para: Any, style_name: str, doc: Any, counters: dict[tuple[str, int], int]
+) -> str:
+    """Return the list marker of a paragraph, or an empty string for plain text."""
+    numbering = _paragraph_numbering(para)
+    if numbering is not None:
+        return "" if numbering[0] == "0" else _docx_list_marker(doc, *numbering, counters)
+    if style_name.startswith("List Number"):
+        key = (style_name, 0)
+        counters[key] = counters.get(key, 0) + 1
+        return f"{counters[key]}. "
+    if style_name.startswith("List Bullet"):
+        return "- "
+    return ""
+
+
+def _iter_docx_drawn(element: Any, tag: str) -> Iterator[Any]:
+    """Yield outermost *tag* elements of a run's drawings, without entering text boxes.
+
+    Word stores a newer drawing next to an older copy of it; only one of them is read.
+    """
+    for child in element:
+        if child.tag == tag:
+            yield child
+        elif child.tag == _MC_ALTERNATE_CONTENT:
+            if len(child):
+                yield from _iter_docx_drawn(child[0], tag)
+        elif child.tag != _TEXT_BOX_CONTENT:
+            yield from _iter_docx_drawn(child, tag)
+
+
+def _docx_text_box_blocks(paragraph: Any, context: _DocxContext) -> list[str]:
+    """Render the text boxes anchored in a paragraph."""
+    blocks: list[str] = []
+    for child in _iter_docx_children(paragraph):
+        if child.tag == qn("w:hyperlink"):
+            blocks.extend(_docx_text_box_blocks(child, context))
+        elif child.tag == qn("w:r"):
+            for box in _iter_docx_drawn(child, _TEXT_BOX_CONTENT):
+                blocks.extend(_docx_blocks(box, context))
+    return blocks
 
 
 def _paragraph_numbering(para: Any) -> tuple[str, int] | None:
@@ -437,11 +544,9 @@ def _iter_docx_children(element: Any) -> Iterator[Any]:
             yield child
 
 
-def _format_docx_hyperlink(
-    el: Any, source_stem: str, image_map: dict[str, str], para: Any
-) -> str:
+def _format_docx_hyperlink(el: Any, context: _DocxContext) -> str:
     text = "".join(
-        _format_docx_run(child, source_stem, image_map, para)
+        _format_docx_run(child, context)
         for child in _iter_docx_children(el)
         if child.tag == qn("w:r")
     )
@@ -449,7 +554,7 @@ def _format_docx_hyperlink(
     url = ""
     if rel_id:
         try:
-            url = para.part.rels[rel_id].target_ref
+            url = context.part.rels[rel_id].target_ref
         except (KeyError, AttributeError):
             url = ""
     label = text.strip()
@@ -458,39 +563,35 @@ def _format_docx_hyperlink(
     return text
 
 
-def _format_docx_run(
-    run_el: Any, source_stem: str, image_map: dict[str, str], para: Any
-) -> str:
-    from docx.text.paragraph import Run
+def _format_docx_run(run_el: Any, context: _DocxContext) -> str:
+    from docx.text.run import Run
 
-    run = Run(run_el, para)
+    run = Run(run_el, context.doc)
     bits: list[str] = []
     if run.text:
         bits.append(run.text)
-    for blip in run_el.findall(
-        ".//{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
-    ):
-        rel_id = blip.get(qn("r:embed"))
-        img_filename = image_map.get(rel_id) if rel_id else None
+    for kind in _DOCX_NOTE_PARTS:
+        for reference in run_el.findall(qn(f"w:{kind}Reference")):
+            bits.append(context.notes.reference(kind, reference.get(qn("w:id"))))
+    for blip in _iter_docx_drawn(run_el, _BLIP):
+        img_filename = context.images.get(blip.get(qn("r:embed")))
         if not img_filename:
             continue
         if bits and not bits[-1].endswith((" ", "\n")):
             bits.append(" ")
-        bits.append(_markdown_image(source_stem, img_filename, img_filename))
+        bits.append(_markdown_image(context.stem, img_filename, img_filename))
         bits.append(" ")
     return "".join(bits)
 
 
-def _extract_docx_paragraph_content(
-    para: Any, source_stem: str, image_map: dict[str, str]
-) -> str:
+def _extract_docx_paragraph_content(para: Any, context: _DocxContext) -> str:
     """Return paragraph content with images and hyperlinks in document order."""
     parts: list[str] = []
     for child in _iter_docx_children(para._element):
         if child.tag == qn("w:hyperlink"):
-            parts.append(_format_docx_hyperlink(child, source_stem, image_map, para))
+            parts.append(_format_docx_hyperlink(child, context))
         elif child.tag == qn("w:r"):
-            parts.append(_format_docx_run(child, source_stem, image_map, para))
+            parts.append(_format_docx_run(child, context))
     return "".join(parts)
 
 
@@ -856,9 +957,7 @@ def _table_to_markdown(table: list[list[str | None]] | None) -> str:
     return "\n".join(lines)
 
 
-def _docx_table_to_markdown(
-    table: Any, doc: Any, source_stem: str, image_map: dict[str, str]
-) -> list[str]:
+def _docx_table_to_markdown(table: Any, context: _DocxContext) -> list[str]:
     """Convert a python-docx Table to markdown lines, handling merged cells and nested tables."""
     rows: list[list[str]] = []
     above: dict[int, str] = {}  # grid column -> text, for vertically merged cells
@@ -875,7 +974,7 @@ def _docx_table_to_markdown(
             if tc.vMerge == "continue":
                 text = above.get(column, "")
             else:
-                text = _docx_cell_to_markdown(tc, doc, source_stem, image_map)
+                text = _docx_cell_to_markdown(tc, context)
             above[column] = text
             cells.append(text)
             cells.extend([""] * (tc.grid_span - 1))
@@ -890,9 +989,7 @@ def _docx_table_to_markdown(
     return lines
 
 
-def _docx_cell_to_markdown(
-    tc: Any, doc: Any, source_stem: str, image_map: dict[str, str]
-) -> str:
+def _docx_cell_to_markdown(tc: Any, context: _DocxContext) -> str:
     """Render one table cell: its paragraphs first, then any nested tables."""
     from docx.table import Table
     from docx.text.paragraph import Paragraph
@@ -902,10 +999,11 @@ def _docx_cell_to_markdown(
     for child in _iter_docx_children(tc):
         if child.tag == qn("w:p"):
             paragraphs.append(
-                _extract_docx_paragraph_content(Paragraph(child, doc), source_stem, image_map).strip()
+                _extract_docx_paragraph_content(Paragraph(child, context.doc), context).strip()
             )
+            paragraphs.extend(_docx_text_box_blocks(child, context))
         elif child.tag == qn("w:tbl"):
-            lines = _docx_table_to_markdown(Table(child, doc), doc, source_stem, image_map)
+            lines = _docx_table_to_markdown(Table(child, context.doc), context)
             nested.append(" ".join(lines))
 
     text = "\n".join(paragraphs).strip()

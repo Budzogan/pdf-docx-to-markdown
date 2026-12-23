@@ -14,6 +14,8 @@ import pytest
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
 from docx.opc.constants import RELATIONSHIP_TYPE
+from docx.opc.packuri import PackURI
+from docx.opc.part import Part
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 
@@ -449,3 +451,119 @@ class TestDOCXNumberingTurnedOff:
         doc.add_paragraph("plain", style="Unnumbered")
 
         assert _convert_body(doc, tmp_path) == "1. numbered\n\nplain"
+
+
+def _add_notes(doc, kind: str, notes: dict[int, str]) -> Part:
+    """Attach a footnotes or endnotes part holding the given note bodies."""
+    body = "".join(f'<w:{kind} w:id="{key}">{xml}</w:{kind}>' for key, xml in notes.items())
+    part = Part(
+        PackURI(f"/word/{kind}s.xml"),
+        f"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}s+xml",
+        f"<w:{kind}s {nsdecls('w', 'r')}>{body}</w:{kind}s>".encode(),
+        doc.part.package,
+    )
+    doc.part.relate_to(part, getattr(RELATIONSHIP_TYPE, f"{kind.upper()}S"))
+    return part
+
+
+def _reference(paragraph, kind: str, note_id: int) -> None:
+    paragraph._p.append(_xml(f'<w:r><w:{kind}Reference w:id="{note_id}"/></w:r>'))
+
+
+class TestDOCXNotes:
+    def test_footnotes_and_endnotes_follow_the_text_in_reference_order(self, tmp_path: Path):
+        doc = Document()
+        paragraph = doc.add_paragraph("One")
+        _reference(paragraph, "footnote", 5)
+        paragraph.add_run(" two")
+        _reference(paragraph, "endnote", 1)
+        cell = doc.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+        cell.add_run("cell")
+        _reference(cell, "footnote", 2)
+        _add_notes(doc, "footnote", {
+            0: "<w:p><w:r><w:separator/></w:r></w:p>",
+            2: "<w:p><w:r><w:t>From a table.</w:t></w:r></w:p>",
+            5: "<w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> First.</w:t></w:r></w:p>"
+               "<w:p><w:r><w:t>Second paragraph.</w:t></w:r></w:p>",
+            9: "<w:p><w:r><w:t>Never referenced.</w:t></w:r></w:p>",
+        })
+        _add_notes(doc, "endnote", {1: "<w:p><w:r><w:t>At the end.</w:t></w:r></w:p>"})
+
+        assert _convert_body(doc, tmp_path) == (
+            "One[^1] two[^2]\n\n| cell[^3] |\n| --- |\n\n"
+            "[^1]: First.\n\n    Second paragraph.\n\n"
+            "[^2]: At the end.\n\n[^3]: From a table."
+        )
+
+    def test_footnote_links_use_their_own_relationships(self, tmp_path: Path):
+        doc = Document()
+        _reference(doc.add_paragraph("Text"), "footnote", 1)
+        part = _add_notes(doc, "footnote", {
+            1: '<w:p><w:hyperlink r:id="rId1"><w:r><w:t>source</w:t></w:r></w:hyperlink></w:p>',
+        })
+        assert part.relate_to("https://example.com/a", RELATIONSHIP_TYPE.HYPERLINK, is_external=True) == "rId1"
+
+        assert "[^1]: [source](https://example.com/a)" in _convert_body(doc, tmp_path)
+
+
+_TEXT_BOX = """
+<w:r {ns} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+  xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+  xmlns:v="urn:schemas-microsoft-com:vml">
+  <mc:AlternateContent>
+    <mc:Choice Requires="wps"><w:drawing><wps:wsp><wps:txbx>
+      <w:txbxContent>{content}</w:txbxContent>
+    </wps:txbx></wps:wsp></w:drawing></mc:Choice>
+    <mc:Fallback><w:pict><v:shape><v:textbox>
+      <w:txbxContent>{content}</w:txbxContent>
+    </v:textbox></v:shape></w:pict></mc:Fallback>
+  </mc:AlternateContent>
+</w:r>"""
+
+
+def _add_text_box(paragraph, *texts: str, properties: str = "") -> None:
+    content = "".join(f"<w:p>{properties}<w:r><w:t>{text}</w:t></w:r></w:p>" for text in texts)
+    paragraph._p.append(parse_xml(_TEXT_BOX.format(ns=nsdecls("w"), content=content)))
+
+
+class TestDOCXTextBoxes:
+    def test_text_box_follows_its_paragraph_once(self, tmp_path: Path):
+        doc = Document()
+        _add_text_box(doc.add_paragraph("Anchor"), "In the box", "Second line")
+        _add_text_box(doc.add_paragraph(), "Alone")
+        doc.add_paragraph("After")
+
+        assert _convert_body(doc, tmp_path) == "Anchor\n\nIn the box\n\nSecond line\n\nAlone\n\nAfter"
+
+    def test_text_box_in_a_table_cell_is_kept(self, tmp_path: Path):
+        doc = Document()
+        paragraph = doc.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+        paragraph.add_run("cell")
+        _add_text_box(paragraph, "boxed")
+
+        assert _convert_body(doc, tmp_path) == "| cell<br>boxed |\n| --- |"
+
+    def test_list_continues_after_a_text_box(self, tmp_path: Path):
+        doc = Document()
+        _add_text_box(doc.add_paragraph("one", style="List Number"), "note")
+        doc.add_paragraph("two", style="List Number")
+
+        assert _convert_body(doc, tmp_path) == "1. one\n\nnote\n\n2. two"
+
+    def test_list_inside_a_text_box_does_not_number_its_anchor(self, tmp_path: Path):
+        doc = Document()
+        numbering = '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+        _add_text_box(doc.add_paragraph("Anchor"), "item", properties=numbering)
+
+        assert _convert_body(doc, tmp_path).startswith("Anchor\n\n")
+
+    def test_picture_in_a_text_box_appears_once(self, tmp_path: Path):
+        doc = Document()
+        picture = doc.add_paragraph()
+        picture.add_run().add_picture(BytesIO(_make_png()))
+        anchor = doc.add_paragraph("Anchor")
+        _add_text_box(anchor, "caption")
+        box = next(anchor._p.iter(qn("w:txbxContent")))
+        box.append(picture._p)
+
+        assert _convert_body(doc, tmp_path) == "Anchor\n\ncaption\n\n![img_1.png](source_images/img_1.png)"
