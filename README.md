@@ -10,6 +10,21 @@ The converter extracts headings, lists, tables and images where the source expos
 2. The launcher looks for Python 3.10 or later, can attempt installation if needed, creates a local `.venv` and installs dependencies when they are missing or [pyproject.toml](pyproject.toml) has changed.
 3. When conversion finishes, find the Markdown under `md_output\` next to the launcher. A dropped folder is converted with its subfolders and keeps its own folder there. If a file with `&` in its name cannot be dropped, drop its folder.
 
+## Linux setup
+
+With Python 3.10 or later:
+
+```bash
+git clone https://github.com/Budzogan/pdf-docx-to-markdown
+cd pdf-docx-to-markdown
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+
+.venv/bin/pdf-docx-to-markdown -r "path/to/folder"
+```
+
+The Markdown goes to `md_output/` in the folder where you run the command. If creating `.venv` fails on Debian or Ubuntu, run `sudo apt install python3-venv` first. The virtual environment is needed because recent versions of these systems do not let pip install into the system Python.
+
 ## Command-line setup
 
 From a clone, with Python 3.10 or later:
