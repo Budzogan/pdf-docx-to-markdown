@@ -6,9 +6,9 @@ The converter extracts headings, lists, tables and images where the source expos
 
 ## Windows quick start
 
-1. Place PDF or DOCX files next to [CONVERT_DOCS.bat](CONVERT_DOCS.bat).
-2. Double-click the launcher. It looks for Python 3.10 or later, can attempt installation if needed, creates a local `.venv` and installs dependencies when they are missing or [pyproject.toml](pyproject.toml) has changed.
-3. When conversion finishes, find the Markdown under `md_output\`. The launcher passes `-y` so it can process the whole folder.
+1. Drag PDF or DOCX files, or folders of them, onto [CONVERT_DOCS.bat](CONVERT_DOCS.bat). Or place the files next to it and double-click it.
+2. The launcher looks for Python 3.10 or later, can attempt installation if needed, creates a local `.venv` and installs dependencies when they are missing or [pyproject.toml](pyproject.toml) has changed.
+3. When conversion finishes, find the Markdown under `md_output\` next to the launcher. A dropped folder is converted with its subfolders and keeps its own folder there. If a file with `&` in its name cannot be dropped, drop its folder.
 
 ## Command-line setup
 
@@ -22,8 +22,9 @@ pdf-docx-to-markdown --version
 From the clone, `python pdf_docx_to_markdown.py` takes the same arguments.
 
 ```bash
-# Convert one document
+# Convert one or more documents or folders
 pdf-docx-to-markdown "path/to/file.pdf"
+pdf-docx-to-markdown "report.docx" "path/to/folder"
 
 # Convert all supported files in the working directory without prompts
 pdf-docx-to-markdown -y
@@ -38,7 +39,7 @@ pdf-docx-to-markdown -r -y -o "path/to/output"
 | Option | Behavior |
 | --- | --- |
 | `-o`, `--output-dir` | Set the output directory. Default is `md_output/` under the working directory. |
-| `-r`, `--recursive` | Visit subdirectories and mirror their relative structure under the destination. |
+| `-r`, `--recursive` | Visit subdirectories and mirror their relative structure under the destination. A folder given by name gets its own folder there. |
 | `-n`, `--dry-run` | Preview input and output paths. |
 | `-y`, `--yes` | Run an interactive-shell batch without prompts. |
 | `-v`, `--verbose` / `-q`, `--quiet` | Debug output or errors only. Quiet mode also skips prompts. |

@@ -36,8 +36,9 @@ def project(tmp_path: Path) -> Path:
 
 
 def _run(project: Path, *arguments: str, cwd: Path | None = None) -> str:
+    command = subprocess.list2cmdline([str(project / "CONVERT_DOCS.bat"), *arguments])
     run = subprocess.run(
-        ["cmd", "/c", str(project / "CONVERT_DOCS.bat"), *arguments],
+        f'cmd /c "{command}"',  # the outer quotes are the ones Explorer adds
         cwd=cwd or project,
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -76,3 +77,16 @@ def test_dependencies_are_installed_again_only_when_they_change(project: Path):
     settings.write_text(settings.read_text(encoding="utf-8").replace("tqdm>=4.66.0", "tqdm>=4.67.0"), encoding="utf-8")
     _run(project)
     assert _install_count(project) == 2
+
+
+def test_dropped_files_and_folders_are_converted(project: Path, tmp_path: Path):
+    _docx(project / "stays.docx")
+    single = _docx(tmp_path / "somewhere" / "my report (final).docx")
+    nested = _docx(tmp_path / "Client files" / "2026" / "offer.docx")
+
+    _run(project, str(single), str(nested.parents[1]), cwd=tmp_path)
+
+    output = project / "md_output"
+    assert {path.relative_to(output).as_posix() for path in output.rglob("*.md")} == {
+        "my report (final).md", "Client files/2026/offer.md",
+    }

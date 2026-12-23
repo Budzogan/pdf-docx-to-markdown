@@ -21,7 +21,7 @@ from pdf_docx_to_markdown.cli import (
 class TestArgumentParser:
     def test_defaults(self):
         args = _build_argument_parser().parse_args([])
-        assert args.file is None
+        assert args.paths == []
         assert args.output_dir is None
         assert args.recursive is False
         assert args.dry_run is False
@@ -35,7 +35,7 @@ class TestArgumentParser:
 
     def test_single_file(self):
         args = _build_argument_parser().parse_args(["my.pdf"])
-        assert args.file == "my.pdf"
+        assert args.paths == ["my.pdf"]
 
     def test_output_dir_short_flag(self):
         args = _build_argument_parser().parse_args(["-o", "/tmp/out"])
@@ -164,12 +164,10 @@ class TestDryRun:
         assert not (tmp_path / "md_output").exists()
 
     @pytest.mark.parametrize("flags", [[], ["--dry-run"]])
-    def test_directory_is_rejected_as_input(self, tmp_path: Path, flags):
-        source = tmp_path / "folder.pdf"
-        source.mkdir()
+    def test_missing_input_fails_without_creating_output(self, tmp_path: Path, flags):
         output = tmp_path / "out"
 
-        assert main([str(source), "-o", str(output), *flags]) == 1
+        assert main([str(tmp_path / "missing.pdf"), "-o", str(output), *flags]) == 1
         assert not output.exists()
 
 
@@ -320,3 +318,24 @@ class TestBatchCwdAndYes:
         report = (tmp_path / "md_output" / REPORT_NAME).read_text(encoding="utf-8")
         assert "Page 1: empty" in report
         assert "good.pdf" not in report
+
+    def test_files_and_folders_can_be_given_together(self, tmp_path: Path, monkeypatch):
+        work = tmp_path / "work"
+        folder = tmp_path / "Client files"
+        (folder / "2026").mkdir(parents=True)
+        work.mkdir()
+        self._pdf(tmp_path / "single.pdf")
+        self._pdf(folder / "a.pdf")
+        self._pdf(folder / "2026" / "b.pdf")
+        monkeypatch.chdir(work)
+        given = [str(tmp_path / "single.pdf"), "../single.pdf", str(folder)]
+
+        assert main([*given, "-y", "-o", "flat"]) == 0
+        assert {path.relative_to(work).as_posix() for path in work.rglob("*.md")} == {
+            "flat/single.md", "flat/Client files/a.md",
+        }
+
+        assert main([*given, "-y", "-r"]) == 0
+        assert {path.relative_to(work).as_posix() for path in work.rglob("md_output/**/*.md")} == {
+            "md_output/single.md", "md_output/Client files/a.md", "md_output/Client files/2026/b.md",
+        }

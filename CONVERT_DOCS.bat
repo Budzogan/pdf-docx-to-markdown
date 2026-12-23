@@ -4,7 +4,8 @@ setlocal EnableExtensions
 title Document to Markdown Converter
 echo ============================================================
 echo   Document to Markdown Converter
-echo   Converts all PDF and DOCX files in THIS folder
+echo   Converts the files and folders dropped on this launcher,
+echo   or all PDF and DOCX files in THIS folder
 echo   Output goes to: md_output\
 echo ============================================================
 echo.
@@ -102,7 +103,10 @@ echo.
 
 echo Starting conversion...
 echo.
-"%VPY%" pdf_docx_to_markdown.py -y
+REM Dropped files and folders arrive as arguments. Dropped folders include their subfolders.
+set "OPTIONS=-y"
+if not "%~1"=="" set "OPTIONS=-y -r"
+"%VPY%" pdf_docx_to_markdown.py %OPTIONS% %*
 if errorlevel 1 (
     echo.
     echo ERROR: Conversion failed. See message above.

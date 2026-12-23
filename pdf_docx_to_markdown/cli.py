@@ -141,10 +141,12 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         description="Convert PDF and DOCX files to clean Markdown.",
     )
     parser.add_argument(
-        "file",
-        nargs="?",
-        help="Path to a single .pdf or .docx file to convert. "
-        "If omitted, all supported files in the current directory are converted.",
+        "paths",
+        nargs="*",
+        metavar="path",
+        help="PDF or DOCX files, or folders of them, to convert. The output of a folder goes "
+        "to a folder of the same name. If omitted, all supported files in the current "
+        "directory are converted.",
     )
     parser.add_argument(
         "-o",
@@ -156,7 +158,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "-r",
         "--recursive",
         action="store_true",
-        help="In batch mode, convert subdirectories and preserve their paths in the output.",
+        help="Also convert subdirectories and preserve their paths in the output.",
     )
     parser.add_argument(
         "-n",
@@ -249,31 +251,39 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
+def _display_path(path: Path) -> str:
+    """Return the path relative to the working directory if it lies inside it."""
+    return str(path.relative_to(Path.cwd()) if path.is_relative_to(Path.cwd()) else path)
+
+
 def _run_cli(args: argparse.Namespace, cfg: ConversionConfig) -> int:
     output_dir = Path(args.output_dir).expanduser().resolve() if args.output_dir else _default_output_dir()
     batch_start = time.time()
     batch_root = Path.cwd()
 
-    if args.file:
-        source = Path(args.file).expanduser().absolute()
-        skipped: list[str] = []
-        done = _process_cli_file(source, output_dir, cfg, args.dry_run, skipped)
-        if not args.dry_run:
-            _write_report(output_dir, [(source, "converted" if done else "FAILED", skipped)])
-        return 0 if done else 1
-
-    files = _collect_files(batch_root, recursive=args.recursive, output_dir=output_dir)
-    if not files:
-        logger.info("No .docx or .pdf files found in %s", batch_root)
+    jobs: list[tuple[Path, Path]] = []
+    folders = [(batch_root, output_dir)] if not args.paths else []
+    for argument in args.paths:
+        path = Path(os.path.abspath(Path(argument).expanduser()))
+        if path.is_dir():
+            folders.append((path, output_dir / path.name))
+        else:
+            jobs.append((path, output_dir))
+    for folder, target in folders:
+        files = _collect_files(folder, recursive=args.recursive, output_dir=output_dir)
+        if not files:
+            logger.info("No .docx or .pdf files found in %s", folder)
+        jobs.extend((source, target / source.parent.relative_to(folder)) for source in files)
+    jobs = list(dict.fromkeys(jobs))
+    if not jobs:
         return 0
 
-    jobs = [(source, output_dir / source.parent.relative_to(batch_root)) for source in files]
     collisions = _batch_collisions(jobs)
     for source, target in jobs:
         if source in collisions:
             logger.error(
                 "Output path conflict for %s (destination %s). Rename the source or convert it separately with -o.",
-                source.relative_to(batch_root),
+                _display_path(source),
                 target / f"{source.stem}.md",
             )
     jobs = [(source, target) for source, target in jobs if source not in collisions]
@@ -286,7 +296,7 @@ def _run_cli(args: argparse.Namespace, cfg: ConversionConfig) -> int:
     prompt = not (args.quiet or args.dry_run) and _should_prompt_between_files(args.yes)
 
     for i, (source, target) in enumerate(jobs):
-        skipped = []
+        skipped: list[str] = []
         done = _process_cli_file(source, target, cfg, args.dry_run, skipped)
         results.append((source, "converted" if done else "FAILED", skipped))
         if done:
@@ -296,7 +306,7 @@ def _run_cli(args: argparse.Namespace, cfg: ConversionConfig) -> int:
 
         if i < len(jobs) - 1 and prompt:
             remaining = len(jobs) - i - 1
-            if not _prompt_continue(str(jobs[i + 1][0].relative_to(batch_root)), remaining):
+            if not _prompt_continue(_display_path(jobs[i + 1][0]), remaining):
                 print("\n  Stopped by user.")
                 results.extend((later, "NOT CONVERTED, stopped by user", []) for later, _ in jobs[i + 1 :])
                 break
