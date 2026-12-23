@@ -13,6 +13,7 @@ import pdfplumber
 import pymupdf
 from tqdm import tqdm
 
+from .ocr import _ocr_pages
 from .shared import (
     ConversionConfig,
     _escape_markdown_cell,
@@ -160,7 +161,6 @@ def _convert_pdf(
                 page_image_blocks[page_num] = image_blocks
                 image_count += written
 
-        scanned_pages: list[int] = []
         empty_pages: list[int] = []
         with pdfplumber.open(str(source)) as pdf:
             pages = [
@@ -184,13 +184,22 @@ def _convert_pdf(
         ]
         vocabulary = _collect_vocabulary(pages_blocks)
 
+        scanned_pages = [
+            number
+            for number, blocks in enumerate(pages_blocks, start=1)
+            if blocks and all(isinstance(block, _PdfImage) for block in blocks)
+        ]
+        ocr_texts: dict[int, str] = {}
+        if scanned_pages and cfg.ocr_dir:
+            ocr_texts = _ocr_pages(source, scanned_pages, cfg.ocr_dir, cfg.show_progress)
+
         md_parts: list[str] = []
         for page_num, blocks in enumerate(pages_blocks):
-            if blocks and all(isinstance(block, _PdfImage) for block in blocks):
-                scanned_pages.append(page_num + 1)
-
             body = _pdf_blocks_to_markdown(blocks, source.stem, vocabulary)
             page_comment = f"<!-- Page {page_num + 1} -->"
+            if ocr_text := ocr_texts.get(page_num + 1):
+                page_comment = f"<!-- Page {page_num + 1}, text read with OCR -->"
+                body = f"{body}\n\n{ocr_text}"
             if not body.strip():
                 empty_pages.append(page_num + 1)
                 continue
@@ -204,14 +213,19 @@ def _convert_pdf(
             except OSError:
                 pass
 
-        if scanned_pages:
-            skipped.append(f"{_page_ranges(scanned_pages)}: scanned, no text to extract")
+        unread = [page for page in scanned_pages if page not in ocr_texts]
+        if unread:
+            reason = "OCR failed" if cfg.ocr_dir else "no text to extract"
+            skipped.append(f"{_page_ranges(unread)}: scanned, {reason}")
+        without_text = [page for page, text in ocr_texts.items() if not text]
+        if without_text:
+            skipped.append(f"{_page_ranges(without_text)}: scanned, OCR found no text")
         if empty_pages:
             skipped.append(f"{_page_ranges(empty_pages)}: empty, or drawn without text and images")
-        if len(scanned_pages) == total_pages:
+        if len(scanned_pages) == total_pages and not cfg.ocr_dir:
             logger.warning(
                 "  This PDF seems to be fully scanned / image-based. "
-                "Consider using an OCR converter such as "
+                "Use --ocr-dir with a copy of "
                 "https://github.com/Budzogan/pdf-image-ocr-to-markdown"
             )
 

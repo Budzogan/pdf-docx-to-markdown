@@ -106,6 +106,8 @@ echo.
 REM Dropped files and folders arrive as arguments. Dropped folders include their subfolders.
 set "OPTIONS=-y"
 if not "%~1"=="" set "OPTIONS=-y -r"
+REM Scanned pages need the OCR converter, if its folder is next to this one.
+if exist "..\pdf-image-ocr-to-markdown\convert_to_markdown.py" set "OPTIONS=%OPTIONS% --ocr-dir ..\pdf-image-ocr-to-markdown"
 "%VPY%" pdf_docx_to_markdown.py %OPTIONS% %*
 if errorlevel 1 (
     echo.

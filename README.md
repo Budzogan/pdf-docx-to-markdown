@@ -43,6 +43,7 @@ pdf-docx-to-markdown -r -y -o "path/to/output"
 | `-n`, `--dry-run` | Preview input and output paths. |
 | `-y`, `--yes` | Run an interactive-shell batch without prompts. |
 | `-v`, `--verbose` / `-q`, `--quiet` | Debug output or errors only. Quiet mode also skips prompts. |
+| `--ocr-dir` | Read scanned pages with the OCR converter in this folder. |
 | `--h1-threshold`, `--h2-threshold`, `--h3-threshold` | Tune PDF heading size gaps in points. |
 | `--font-sample-pages` | Choose how many pages to sample for PDF body font size. |
 | `--version` | Show the package version. |
@@ -51,9 +52,19 @@ Each successful conversion writes one UTF-8 Markdown file with source metadata. 
 
 ## Extraction and limits
 
-- **PDF:** pdfplumber extracts text and tables while PyMuPDF extracts images. Lines are joined into paragraphs, words hyphenated at a line end are mended, and headings are recognised by their font-size gap. Two-column pages are read one column after the other. Repeated headers, footers and page numbers are removed. Pages with more columns, equations or heavy formatting can produce imperfect reading order. Scans without a usable text layer need OCR.
+- **PDF:** pdfplumber extracts text and tables while PyMuPDF extracts images. Lines are joined into paragraphs, words hyphenated at a line end are mended, and headings are recognised by their font-size gap. Two-column pages are read one column after the other. Repeated headers, footers and page numbers are removed. Pages with more columns, equations or heavy formatting can produce imperfect reading order. Scanned pages have no text to extract, see [Scanned pages](#scanned-pages).
 - **DOCX:** python-docx reads the document structure for paragraphs, headings, lists, bold and italic text, hyperlinks, Markdown-style tables and embedded images. Tracked changes are read as if accepted. Footnotes and endnotes become Markdown footnotes (`[^1]`), and text boxes follow the paragraph they are anchored to. Headers and footers are not extracted. Tiny PDF decorations and unsupported Word image types such as EMF/WMF are skipped.
 - Progress bars and timing are available in the terminal. Table formatting is reduced to what Markdown can represent.
+
+### Scanned pages
+
+Scanned PDF pages can be read with the companion [OCR converter](https://github.com/Budzogan/pdf-image-ocr-to-markdown). Place a copy next to this folder under the name `pdf-image-ocr-to-markdown` and run its launcher once, so that its dependencies are installed. `CONVERT_DOCS.bat` then uses it for scanned pages. On the command line, name the folder:
+
+```bash
+pdf-docx-to-markdown "scan.pdf" --ocr-dir "../pdf-image-ocr-to-markdown"
+```
+
+Only pages without a text layer go through OCR, which is much slower than normal conversion. The page image stays in the output above the recognised text, and the page comment says that OCR was used. Pages where OCR failed or found nothing are listed in the conversion report.
 
 ## Development
 

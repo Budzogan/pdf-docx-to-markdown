@@ -18,6 +18,7 @@ from .convert import (
     _supported_file_type,
     convert_document_to_markdown,
 )
+from .ocr import _is_ocr_dir
 from .shared import SUPPORTED_EXTENSIONS, ConversionConfig
 
 logger = logging.getLogger(__name__)
@@ -185,6 +186,13 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help="Suppress all output except errors.",
     )
     parser.add_argument(
+        "--ocr-dir",
+        type=Path,
+        default=None,
+        metavar="FOLDER",
+        help="Folder of a pdf-image-ocr-to-markdown copy, used to read scanned pages.",
+    )
+    parser.add_argument(
         "--h1-threshold",
         type=int,
         default=6,
@@ -223,6 +231,9 @@ def _build_argument_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_argument_parser()
     args = parser.parse_args(argv)
+    ocr_dir = args.ocr_dir.expanduser().absolute() if args.ocr_dir else None
+    if ocr_dir and not _is_ocr_dir(ocr_dir):
+        parser.error(f"--ocr-dir: no pdf-image-ocr-to-markdown copy in {ocr_dir}")
 
     if args.quiet:
         log_level = logging.ERROR
@@ -239,6 +250,7 @@ def main(argv: list[str] | None = None) -> int:
         heading3_threshold=args.h3_threshold,
         font_sample_pages=args.font_sample_pages,
         show_progress=not args.quiet,
+        ocr_dir=ocr_dir,
     )
 
     try:

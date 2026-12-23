@@ -6,6 +6,7 @@ import sys
 import sysconfig
 from pathlib import Path
 
+import pymupdf
 import pytest
 from docx import Document
 
@@ -90,3 +91,24 @@ def test_dropped_files_and_folders_are_converted(project: Path, tmp_path: Path):
     assert {path.relative_to(output).as_posix() for path in output.rglob("*.md")} == {
         "my report (final).md", "Client files/2026/offer.md",
     }
+
+
+def test_ocr_converter_next_to_the_folder_is_used(project: Path, tmp_path: Path):
+    ocr = tmp_path / "pdf-image-ocr-to-markdown"
+    ocr.mkdir()
+    (ocr / "convert_to_markdown.py").write_text(
+        "import sys, pathlib\n"
+        "out = pathlib.Path(sys.argv[3])\n"
+        "out.mkdir()\n"
+        "(out / 'page_1.md').write_text('Recognised text')\n"
+    )
+    image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 50, 50), False)
+    image.clear_with(200)
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_image(page.rect, stream=image.tobytes("png"))
+        pdf.save(project / "scan.pdf")
+
+    _run(project)
+
+    assert "Recognised text" in (project / "md_output" / "scan.md").read_text(encoding="utf-8")

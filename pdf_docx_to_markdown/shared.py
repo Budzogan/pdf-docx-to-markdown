@@ -23,6 +23,7 @@ class ConversionConfig:
     font_sample_pages: int = 20
     output_dir: Path | None = None
     show_progress: bool = True
+    ocr_dir: Path | None = None  # folder of pdf-image-ocr-to-markdown
 
 
 _DEFAULT_CONFIG = ConversionConfig()
