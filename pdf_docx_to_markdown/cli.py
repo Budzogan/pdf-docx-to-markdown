@@ -139,13 +139,13 @@ def _prompt_continue(next_name: str, remaining: int) -> bool:
 def _build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pdf-docx-to-markdown",
-        description="Convert PDF and DOCX files to clean Markdown.",
+        description="Convert PDF, DOCX and XLSX files to clean Markdown.",
     )
     parser.add_argument(
         "paths",
         nargs="*",
         metavar="path",
-        help="PDF or DOCX files, or folders of them, to convert. The output of a folder goes "
+        help="PDF, DOCX or XLSX files, or folders of them, to convert. The output of a folder goes "
         "to a folder of the same name. If omitted, all supported files in the current "
         "directory are converted.",
     )
@@ -284,7 +284,7 @@ def _run_cli(args: argparse.Namespace, cfg: ConversionConfig) -> int:
     for folder, target in folders:
         files = _collect_files(folder, recursive=args.recursive, output_dir=output_dir)
         if not files:
-            logger.info("No .docx or .pdf files found in %s", folder)
+            logger.info("No %s files found in %s", " or ".join(sorted(SUPPORTED_EXTENSIONS)), folder)
         jobs.extend((source, target / source.parent.relative_to(folder)) for source in files)
     jobs = list(dict.fromkeys(jobs))
     if not jobs:

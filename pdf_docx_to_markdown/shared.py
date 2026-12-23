@@ -1,4 +1,4 @@
-"""Settings and Markdown helpers used by both converters."""
+"""Settings and Markdown helpers used by all converters."""
 
 from __future__ import annotations
 
@@ -10,7 +10,27 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-SUPPORTED_EXTENSIONS = {".docx", ".pdf"}
+SUPPORTED_EXTENSIONS = {".docx", ".pdf", ".xlsx"}
+
+_CONTENT_TYPE_EXT = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/gif": "gif",
+    "image/bmp": "bmp",
+    "image/tiff": "tiff",
+    "image/tif": "tif",
+    "image/webp": "webp",
+    "image/svg+xml": "svg",
+}
+
+_SKIP_CONTENT_TYPES = {
+    "image/x-emf",
+    "image/x-wmf",
+    "image/emf",
+    "image/wmf",
+    "application/x-msmetafile",
+}
 
 
 @dataclass
@@ -63,3 +83,25 @@ def _escape_markdown_cell(cell: str | None) -> str:
     text = text.replace("\n", "<br>")
     text = text.replace("|", "\\|")
     return text
+
+
+def _markdown_link(text: str, url: str) -> str:
+    """Link text to an address, encoding what would end the link or a table cell early."""
+    label = text.replace("[", "\\[").replace("]", "\\]")
+    destination = re.sub(r"[\s()<>|\\]", lambda match: quote(match[0], safe=""), url.strip())
+    return f"[{label}]({destination})"
+
+
+def _image_extension(content_type: str) -> str | None:
+    """Map an image content type to a file extension, or None to skip."""
+    ct = (content_type or "").lower().strip()
+    if ct in _SKIP_CONTENT_TYPES:
+        return None
+    if ct in _CONTENT_TYPE_EXT:
+        return _CONTENT_TYPE_EXT[ct]
+    subtype = ct.split("/")[-1]
+    if subtype in {"x-emf", "x-wmf", "emf", "wmf"}:
+        return None
+    if subtype in {"png", "jpeg", "jpg", "gif", "bmp", "tiff", "tif", "webp"}:
+        return "jpg" if subtype == "jpeg" else subtype
+    return None

@@ -18,23 +18,12 @@ from tqdm import tqdm
 from .shared import (
     ConversionConfig,
     _escape_markdown_cell,
+    _image_extension,
     _markdown_image,
     _yaml_frontmatter,
 )
 
 logger = logging.getLogger(__name__)
-
-_CONTENT_TYPE_EXT = {
-    "image/png": "png",
-    "image/jpeg": "jpg",
-    "image/jpg": "jpg",
-    "image/gif": "gif",
-    "image/bmp": "bmp",
-    "image/tiff": "tiff",
-    "image/tif": "tif",
-    "image/webp": "webp",
-    "image/svg+xml": "svg",
-}
 
 # Word wraps live content in these; "w:del" and "w:moveFrom" are deliberately absent.
 _DOCX_WRAPPER_TAGS = frozenset(
@@ -68,30 +57,6 @@ _DOCX_UNSUPPORTED = {
     "chart": "{http://schemas.openxmlformats.org/drawingml/2006/chart}chart",
     "SmartArt diagram": "{http://schemas.openxmlformats.org/drawingml/2006/diagram}relIds",
 }
-
-_SKIP_CONTENT_TYPES = {
-    "image/x-emf",
-    "image/x-wmf",
-    "image/emf",
-    "image/wmf",
-    "application/x-msmetafile",
-}
-
-
-def _image_extension(content_type: str) -> str | None:
-    """Map a DOCX image content type to a file extension, or None to skip."""
-    ct = (content_type or "").lower().strip()
-    if ct in _SKIP_CONTENT_TYPES:
-        return None
-    if ct in _CONTENT_TYPE_EXT:
-        return _CONTENT_TYPE_EXT[ct]
-    subtype = ct.split("/")[-1]
-    if subtype in {"x-emf", "x-wmf", "emf", "wmf"}:
-        return None
-    if subtype in {"png", "jpeg", "jpg", "gif", "bmp", "tiff", "tif", "webp"}:
-        return "jpg" if subtype == "jpeg" else subtype
-    return None
-
 
 @dataclass
 class _DocxContext:
