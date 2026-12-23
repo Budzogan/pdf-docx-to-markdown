@@ -8,6 +8,7 @@ import os
 import sys
 import time
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 from . import __version__
@@ -21,6 +22,7 @@ from .shared import SUPPORTED_EXTENSIONS, ConversionConfig
 
 logger = logging.getLogger(__name__)
 
+REPORT_NAME = "conversion_report.txt"
 SKIP_DIR_NAMES = {
     ".git",
     ".mypy_cache",
@@ -74,12 +76,33 @@ def _batch_collisions(jobs: list[tuple[Path, Path]]) -> set[Path]:
     }
 
 
+def _write_report(output_dir: Path, results: list[tuple[Path, str, list[str]]]) -> None:
+    """Write what happened to each document of a run, and what was left out of it."""
+    lines = [f"Conversion report, {datetime.now().strftime('%Y-%m-%d %H:%M')}"]
+    for source, outcome, skipped in results:
+        lines.extend(["", f"{source}: {outcome}"])
+        lines.extend(f"  - {entry}" for entry in skipped)
+    report = output_dir / REPORT_NAME
+    if not output_dir.is_dir():  # nothing got as far as writing output
+        return
+    try:
+        report.write_text("\n".join(lines) + "\n", encoding="utf-8", errors="replace")
+    except OSError as exc:
+        logger.error("Could not write %s: %s", report, exc)
+    else:
+        logger.info("  Report  : %s", report)
+
+
 def _process_cli_file(
-    source: Path, target: Path, cfg: ConversionConfig, dry_run: bool
+    source: Path,
+    target: Path,
+    cfg: ConversionConfig,
+    dry_run: bool,
+    skipped: list[str] | None = None,
 ) -> bool:
     try:
         if not dry_run:
-            return convert_document_to_markdown(source, target, config=cfg) is not None
+            return convert_document_to_markdown(source, target, cfg, skipped) is not None
 
         size_mb = _source_size(source) / (1024 * 1024)
         if not _supported_file_type(source):
@@ -233,7 +256,11 @@ def _run_cli(args: argparse.Namespace, cfg: ConversionConfig) -> int:
 
     if args.file:
         source = Path(args.file).expanduser().absolute()
-        return 0 if _process_cli_file(source, output_dir, cfg, args.dry_run) else 1
+        skipped: list[str] = []
+        done = _process_cli_file(source, output_dir, cfg, args.dry_run, skipped)
+        if not args.dry_run:
+            _write_report(output_dir, [(source, "converted" if done else "FAILED", skipped)])
+        return 0 if done else 1
 
     files = _collect_files(batch_root, recursive=args.recursive, output_dir=output_dir)
     if not files:
@@ -253,10 +280,16 @@ def _run_cli(args: argparse.Namespace, cfg: ConversionConfig) -> int:
 
     logger.info("\nFound %d file(s) to convert.", len(jobs))
     ok, failed = 0, len(collisions)
+    results: list[tuple[Path, str, list[str]]] = [
+        (source, "NOT CONVERTED, output path conflict", []) for source in sorted(collisions)
+    ]
     prompt = not (args.quiet or args.dry_run) and _should_prompt_between_files(args.yes)
 
     for i, (source, target) in enumerate(jobs):
-        if _process_cli_file(source, target, cfg, args.dry_run):
+        skipped = []
+        done = _process_cli_file(source, target, cfg, args.dry_run, skipped)
+        results.append((source, "converted" if done else "FAILED", skipped))
+        if done:
             ok += 1
         else:
             failed += 1
@@ -265,12 +298,14 @@ def _run_cli(args: argparse.Namespace, cfg: ConversionConfig) -> int:
             remaining = len(jobs) - i - 1
             if not _prompt_continue(str(jobs[i + 1][0].relative_to(batch_root)), remaining):
                 print("\n  Stopped by user.")
+                results.extend((later, "NOT CONVERTED, stopped by user", []) for later, _ in jobs[i + 1 :])
                 break
 
     if args.dry_run:
         logger.info("\n[dry-run] %d ready, %d failed", ok, failed)
         return 1 if failed else 0
 
+    _write_report(output_dir, results)
     total_elapsed = time.time() - batch_start
     mins, secs = divmod(int(total_elapsed), 60)
     time_str = f"{mins}m {secs}s" if mins else f"{secs:.1f}s"

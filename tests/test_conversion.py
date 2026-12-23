@@ -608,3 +608,45 @@ class TestDOCXTextBoxes:
         box.append(picture._p)
 
         assert _convert_body(doc, tmp_path) == "Anchor\n\ncaption\n\n![img_1.png](source_images/img_1.png)"
+
+
+class TestSkippedContent:
+    def _skipped(self, source: Path, tmp_path: Path) -> list[str]:
+        skipped: list[str] = []
+        assert convert_document_to_markdown(source, tmp_path / "out", skipped=skipped)
+        return skipped
+
+    def test_docx_reports_images_and_objects_it_cannot_convert(self, tmp_path: Path):
+        doc = Document()
+        paragraph = doc.add_paragraph("Text")
+        for _ in range(2):
+            paragraph._p.append(OxmlElement("m:oMath", nsdecls={
+                "m": "http://schemas.openxmlformats.org/officeDocument/2006/math",
+            }))
+        drawing = Part(PackURI("/word/media/image1.emf"), "image/x-emf", b"EMF", doc.part.package)
+        doc.part.relate_to(drawing, RELATIONSHIP_TYPE.IMAGE)
+        doc.part.relate_to("https://example.com/a.png", RELATIONSHIP_TYPE.IMAGE, is_external=True)
+        source = tmp_path / "source.docx"
+        doc.save(source)
+
+        assert sorted(self._skipped(source, tmp_path)) == [
+            "2 equations: not supported",
+            "Image https://example.com/a.png: linked, not stored in the document",
+            "Image image1.emf: unsupported type image/x-emf",
+        ]
+
+    def test_pdf_reports_scanned_and_empty_pages(self, tmp_path: Path):
+        source = tmp_path / "source.pdf"
+        with pymupdf.open() as pdf:
+            for kind in ("scan", "scan", "text", "scan", "empty"):
+                page = pdf.new_page()
+                if kind == "scan":
+                    page.insert_image(page.rect, stream=_make_png())
+                elif kind == "text":
+                    page.insert_text((72, 100), "Some text")
+            pdf.save(source)
+
+        assert self._skipped(source, tmp_path) == [
+            "Pages 1-2, 4: scanned, no text to extract",
+            "Page 5: empty, or drawn without text and images",
+        ]

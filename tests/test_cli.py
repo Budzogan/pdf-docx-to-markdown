@@ -10,6 +10,7 @@ import pytest
 
 from pdf_docx_to_markdown import ConversionConfig
 from pdf_docx_to_markdown.cli import (
+    REPORT_NAME,
     _build_argument_parser,
     _collect_files,
     _should_prompt_between_files,
@@ -295,3 +296,27 @@ class TestBatchCwdAndYes:
 
         assert not (run.stdout or run.stderr)
         assert (tmp_path / "md_output" / "sample.md").is_file()
+
+    def test_report_lists_every_document_with_its_outcome(self, tmp_path: Path, monkeypatch):
+        self._pdf(tmp_path / "good.pdf")
+        (tmp_path / "broken.pdf").write_bytes(b"not a PDF")
+        self._pdf(tmp_path / "same.pdf")
+        (tmp_path / "same.docx").write_bytes(b"conflict")
+        with pymupdf.open() as pdf:
+            pdf.new_page()
+            pdf.save(tmp_path / "empty.pdf")
+        monkeypatch.chdir(tmp_path)
+
+        assert main(["-n"]) == 1
+        assert not (tmp_path / "md_output").exists()
+        assert main(["-y"]) == 1
+        report = (tmp_path / "md_output" / REPORT_NAME).read_text(encoding="utf-8")
+        assert f"{tmp_path / 'good.pdf'}: converted\n" in report
+        assert f"{tmp_path / 'broken.pdf'}: FAILED\n" in report
+        assert f"{tmp_path / 'same.docx'}: NOT CONVERTED, output path conflict\n" in report
+        assert f"{tmp_path / 'empty.pdf'}: converted\n  - Page 1: empty" in report
+
+        assert main([str(tmp_path / "empty.pdf")]) == 0
+        report = (tmp_path / "md_output" / REPORT_NAME).read_text(encoding="utf-8")
+        assert "Page 1: empty" in report
+        assert "good.pdf" not in report

@@ -62,6 +62,12 @@ _TEXT_BOX_CONTENT = qn("w:txbxContent")
 _BLIP = qn("a:blip")
 
 _MC_ALTERNATE_CONTENT = "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent"
+_DOCX_UNSUPPORTED = {
+    "equation": "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath",
+    "chart": "{http://schemas.openxmlformats.org/drawingml/2006/chart}chart",
+    "SmartArt diagram": "{http://schemas.openxmlformats.org/drawingml/2006/diagram}relIds",
+}
+
 _SKIP_CONTENT_TYPES = {
     "image/x-emf",
     "image/x-wmf",
@@ -124,16 +130,20 @@ class _DocxNotes:
 
 
 def _save_docx_images(
-    part: Any, images_dir: Path, first_number: int = 1
+    part: Any, images_dir: Path, skipped: list[str], first_number: int = 1
 ) -> dict[str, str]:
     """Write the images a document part refers to, and map relationship ids to filenames."""
     image_map: dict[str, str] = {}
     for rel in part.rels.values():
-        if rel.reltype != RELATIONSHIP_TYPE.IMAGE or rel.is_external:
+        if rel.reltype != RELATIONSHIP_TYPE.IMAGE:
+            continue
+        if rel.is_external:
+            skipped.append(f"Image {rel.target_ref}: linked, not stored in the document")
             continue
         ext = _image_extension(rel.target_part.content_type)
         if ext is None:
-            logger.debug("Skipping unsupported DOCX image type %s", rel.target_part.content_type)
+            name = rel.target_part.partname.filename
+            skipped.append(f"Image {name}: unsupported type {rel.target_part.content_type}")
             continue
         img_filename = f"img_{first_number + len(image_map)}.{ext}"
         images_dir.mkdir(parents=True, exist_ok=True)
@@ -143,7 +153,7 @@ def _save_docx_images(
 
 
 def _convert_with_python_docx(
-    source: Path, target_dir: Path, cfg: ConversionConfig
+    source: Path, target_dir: Path, cfg: ConversionConfig, skipped: list[str]
 ) -> str | None:
     """Convert DOCX using python-docx - lightweight, no AI/ML dependencies."""
     try:
@@ -151,7 +161,7 @@ def _convert_with_python_docx(
         images_dir = target_dir / f"{source.stem}_images"
         notes = _DocxNotes()
         context = _DocxContext(
-            doc, doc.part, source.stem, _save_docx_images(doc.part, images_dir), notes
+            doc, doc.part, source.stem, _save_docx_images(doc.part, images_dir, skipped), notes
         )
         image_count = len(context.images)
 
@@ -160,7 +170,7 @@ def _convert_with_python_docx(
                 if rel.reltype != reltype or rel.is_external:
                     continue
                 part = rel.target_part
-                images = _save_docx_images(part, images_dir, image_count + 1)
+                images = _save_docx_images(part, images_dir, skipped, image_count + 1)
                 image_count += len(images)
                 notes.contexts[kind] = _DocxContext(doc, part, source.stem, images, notes)
                 for element in parse_xml(part.blob).findall(qn(f"w:{kind}")):
@@ -168,6 +178,10 @@ def _convert_with_python_docx(
 
         md_blocks = _docx_blocks(doc.element.body, context, cfg.show_progress)
         md_blocks.extend(notes.definitions())
+        for name, tag in _DOCX_UNSUPPORTED.items():
+            count = sum(1 for _ in doc.element.body.iter(tag))
+            if count:
+                skipped.append(f"{count} {name}{'s' if count > 1 else ''}: not supported")
 
         if image_count:
             logger.info("  Extracted %d image(s) to %s", image_count, images_dir)

@@ -41,7 +41,14 @@ def convert_document_to_markdown(
     input_path: str | Path,
     output_dir: str | Path | None = None,
     config: ConversionConfig | None = None,
+    skipped: list[str] | None = None,
 ) -> str | None:
+    """Write the document as Markdown and return the path, or None if that failed.
+
+    Descriptions of content that could not be converted are added to *skipped*.
+    """
+    if skipped is None:
+        skipped = []
     cfg = config or _DEFAULT_CONFIG
     source = Path(input_path).expanduser().absolute()
     source_size = _source_size(source)
@@ -69,10 +76,10 @@ def convert_document_to_markdown(
     t_start = time.time()
 
     if source.suffix.lower() == ".pdf":
-        markdown_content = _convert_pdf(source, effective_output, cfg)
+        markdown_content = _convert_pdf(source, effective_output, cfg, skipped)
     else:
         logger.info("  Processing DOCX...")
-        markdown_content = _convert_with_python_docx(source, effective_output, cfg)
+        markdown_content = _convert_with_python_docx(source, effective_output, cfg, skipped)
 
     elapsed = time.time() - t_start
 
@@ -86,6 +93,9 @@ def convert_document_to_markdown(
     out_size_kb = md_path.stat().st_size / 1024
     mins, secs = divmod(int(elapsed), 60)
     time_str = f"{mins}m {secs}s" if mins else f"{secs:.1f}s"
+
+    for entry in skipped:
+        logger.warning("  Skipped - %s", entry)
 
     logger.info(
         "\n%s\n  DONE!\n  Output  : %s\n  Size    : %.1f KB\n  Time    : %s\n  Finished: %s\n%s\n",

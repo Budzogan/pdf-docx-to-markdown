@@ -46,7 +46,7 @@ pdf-docx-to-markdown -r -y -o "path/to/output"
 | `--font-sample-pages` | Choose how many pages to sample for PDF body font size. |
 | `--version` | Show the package version. |
 
-Each successful conversion writes one UTF-8 Markdown file with source metadata. Keep any `<document>_images/` sibling folder next to the file. The same output path is replaced on rerun. In a batch, if two input documents would produce the same Markdown path, both conflicting inputs are skipped and the other files continue. Rename one input or run those files into separate destinations. Exit status `1` indicates a failed conversion or a batch collision.
+Each successful conversion writes one UTF-8 Markdown file with source metadata. Keep any `<document>_images/` sibling folder next to the file. The same output path is replaced on rerun. In a batch, if two input documents would produce the same Markdown path, both conflicting inputs are skipped and the other files continue. Rename one input or run those files into separate destinations. Every run also writes `conversion_report.txt` to the output directory. It lists each document with what was left out, such as unsupported images, equations, charts and scanned pages. Exit status `1` indicates a failed conversion or a batch collision.
 
 ## Extraction and limits
 

@@ -86,6 +86,7 @@ def _extract_pdf_page_images(
     page: Any,
     page_num: int,
     images_dir: Path,
+    skipped: list[str],
 ) -> tuple[list[tuple[_Box, str]], int]:
     """Return (position, filename) pairs and the count of images written."""
     page_imgs: list[tuple[_Box, str]] = []
@@ -107,14 +108,10 @@ def _extract_pdf_page_images(
         try:
             base_image = image_doc.extract_image(xref)
         except Exception as exc:
-            logger.warning(
-                "Failed to extract image xref=%s on page %s: %s",
-                xref,
-                page_num + 1,
-                exc,
-            )
+            skipped.append(f"Page {page_num + 1}: an image could not be read ({exc})")
             continue
         if not base_image or not base_image.get("image"):
+            skipped.append(f"Page {page_num + 1}: an image could not be read")
             continue
         if not _should_keep_image(base_image, width, height):
             logger.debug("Skipping decorative PDF image xref=%s on page %s", xref, page_num + 1)
@@ -138,7 +135,7 @@ def _extract_pdf_page_images(
 
 
 def _convert_pdf(
-    source: Path, target_dir: Path, cfg: ConversionConfig
+    source: Path, target_dir: Path, cfg: ConversionConfig, skipped: list[str]
 ) -> str | None:
     """Extract text, tables, and images from PDF using pdfplumber + PyMuPDF."""
     try:
@@ -158,12 +155,13 @@ def _convert_pdf(
             ):
                 page = image_doc[page_num]
                 image_blocks, written = _extract_pdf_page_images(
-                    image_doc, page, page_num, images_dir
+                    image_doc, page, page_num, images_dir, skipped
                 )
                 page_image_blocks[page_num] = image_blocks
                 image_count += written
 
-        scanned_page_count = 0
+        scanned_pages: list[int] = []
+        empty_pages: list[int] = []
         with pdfplumber.open(str(source)) as pdf:
             pages = [
                 _read_pdf_page(page)
@@ -189,11 +187,12 @@ def _convert_pdf(
         md_parts: list[str] = []
         for page_num, blocks in enumerate(pages_blocks):
             if blocks and all(isinstance(block, _PdfImage) for block in blocks):
-                scanned_page_count += 1
+                scanned_pages.append(page_num + 1)
 
             body = _pdf_blocks_to_markdown(blocks, source.stem, vocabulary)
             page_comment = f"<!-- Page {page_num + 1} -->"
             if not body.strip():
+                empty_pages.append(page_num + 1)
                 continue
             md_parts.append(f"{page_comment}\n\n{body}".rstrip())
 
@@ -205,21 +204,16 @@ def _convert_pdf(
             except OSError:
                 pass
 
-        if scanned_page_count > 0:
-            pct = scanned_page_count / max(total_pages, 1) * 100
+        if scanned_pages:
+            skipped.append(f"{_page_ranges(scanned_pages)}: scanned, no text to extract")
+        if empty_pages:
+            skipped.append(f"{_page_ranges(empty_pages)}: empty, or drawn without text and images")
+        if len(scanned_pages) == total_pages:
             logger.warning(
-                "  WARNING: %d of %d page(s) (%.0f%%) appear to be scanned "
-                "(images found but no extractable text).",
-                scanned_page_count,
-                total_pages,
-                pct,
+                "  This PDF seems to be fully scanned / image-based. "
+                "Consider using an OCR converter such as "
+                "https://github.com/Budzogan/pdf-image-ocr-to-markdown"
             )
-            if scanned_page_count == total_pages:
-                logger.warning(
-                    "  This PDF seems to be fully scanned / image-based. "
-                    "Consider using an OCR converter such as "
-                    "https://github.com/Budzogan/pdf-image-ocr-to-markdown"
-                )
 
         if not md_parts:
             logger.warning("No content extracted from %s", source.name)
@@ -301,6 +295,18 @@ def _inside(word: dict[str, Any], box: _Box) -> bool:
     x = (word["x0"] + word["x1"]) / 2
     y = (word["top"] + word["bottom"]) / 2
     return bool(box[0] <= x <= box[2] and box[1] <= y <= box[3])
+
+
+def _page_ranges(pages: list[int]) -> str:
+    """Describe page numbers in ascending order, such as "Pages 1-3, 7"."""
+    ranges: list[list[int]] = []
+    for page in pages:
+        if ranges and page == ranges[-1][-1] + 1:
+            ranges[-1] = [ranges[-1][0], page]
+        else:
+            ranges.append([page])
+    text = ", ".join("-".join(map(str, item)) for item in ranges)
+    return f"Page{'s' if len(pages) > 1 else ''} {text}"
 
 
 def _read_pdf_page(page: Any) -> _PdfPage:
