@@ -269,18 +269,18 @@ def _convert_with_python_docx(
                 if prefix:
                     block = f"{prefix}{content}"
                 else:
-                    num_pr = _paragraph_num_pr(para, element)
-                    if num_pr is not None:
-                        marker = _docx_list_marker(doc, num_pr, list_counters)
-                        list_lines.append(f"{marker}{content}")
-                        continue
-                    if style_name.startswith("List Number"):
+                    numbering = _paragraph_numbering(para)
+                    if numbering is None and style_name.startswith("List Number"):
                         key = (style_name, 0)
                         list_counters[key] = list_counters.get(key, 0) + 1
                         list_lines.append(f"{list_counters[key]}. {content}")
                         continue
-                    if style_name.startswith("List Bullet"):
+                    if numbering is None and style_name.startswith("List Bullet"):
                         list_lines.append(f"- {content}")
+                        continue
+                    if numbering is not None and numbering[0] != "0":
+                        marker = _docx_list_marker(doc, *numbering, list_counters)
+                        list_lines.append(f"{marker}{content}")
                         continue
                     block = content
             elif tag == "tbl":
@@ -316,24 +316,25 @@ def _convert_with_python_docx(
         return None
 
 
-def _paragraph_num_pr(para: Any, element: Any) -> Any | None:
-    num_pr = element.find(".//" + qn("w:numPr"))
-    if num_pr is not None:
-        return num_pr
+def _paragraph_numbering(para: Any) -> tuple[str, int] | None:
+    """Return (numId, level) from the paragraph or its styles; numId "0" means switched off."""
+    sources = [para._element]
     style = para.style
-    seen: set[int] = set()
-    while style is not None and id(style) not in seen:
-        seen.add(id(style))
-        try:
-            num_pr = style.element.find(".//" + qn("w:numPr"))
-        except Exception:
-            num_pr = None
-        if num_pr is not None:
-            return num_pr
-        try:
-            style = style.base_style
-        except Exception:
-            break
+    while style is not None and all(style.element is not seen for seen in sources):
+        sources.append(style.element)
+        style = style.base_style
+
+    level: int | None = None
+    for source in sources:
+        num_pr = source.find(f"{qn('w:pPr')}/{qn('w:numPr')}")
+        if num_pr is None:
+            continue
+        ilvl = num_pr.find(qn("w:ilvl"))
+        if level is None and ilvl is not None:
+            level = int(ilvl.get(qn("w:val"), 0))
+        num_id = num_pr.find(qn("w:numId"))
+        if num_id is not None:
+            return num_id.get(qn("w:val"), "0"), level or 0
     return None
 
 
@@ -367,13 +368,10 @@ def _docx_num_fmt(doc: Any, num_id: str, level: int) -> str:
 
 def _docx_list_marker(
     doc: Any,
-    num_pr: Any,
+    num_id: str,
+    level: int,
     counters: dict[tuple[str, int], int],
 ) -> str:
-    ilvl_el = num_pr.find(qn("w:ilvl"))
-    num_id_el = num_pr.find(qn("w:numId"))
-    level = int(ilvl_el.get(qn("w:val"), 0)) if ilvl_el is not None else 0
-    num_id = num_id_el.get(qn("w:val")) if num_id_el is not None else "0"
     fmt = _docx_num_fmt(doc, num_id, level)
     indent = "  " * level
     numbered = {

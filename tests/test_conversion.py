@@ -12,6 +12,7 @@ from urllib.parse import unquote
 import pymupdf
 import pytest
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.opc.constants import RELATIONSHIP_TYPE
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
@@ -422,3 +423,29 @@ class TestDOCXWrappedContent:
         table.cell(1, 1).text = "b"
 
         assert _convert_body(doc, tmp_path) == "| tall | a |\n| --- | --- |\n| tall | b |"
+
+
+def _set_numbering(properties, num_id: int) -> None:
+    properties.append(_xml(f'<w:numPr><w:numId w:val="{num_id}"/></w:numPr>'))
+
+
+class TestDOCXNumberingTurnedOff:
+    def test_paragraph_with_numbering_turned_off_is_plain_text(self, tmp_path: Path):
+        doc = Document()
+        doc.add_paragraph("item", style="List Bullet")
+        paragraph = doc.add_paragraph("plain", style="List Bullet")
+        _set_numbering(paragraph._p.get_or_add_pPr(), 0)
+        paragraph = doc.add_paragraph("also plain")
+        _set_numbering(paragraph._p.get_or_add_pPr(), 0)
+
+        assert _convert_body(doc, tmp_path) == "- item\n\nplain\n\nalso plain"
+
+    def test_style_can_turn_off_numbering_of_its_base_style(self, tmp_path: Path):
+        doc = Document()
+        style = doc.styles.add_style("Unnumbered", WD_STYLE_TYPE.PARAGRAPH)
+        style.base_style = doc.styles["List Number"]
+        _set_numbering(style.element.get_or_add_pPr(), 0)
+        doc.add_paragraph("numbered", style="List Number")
+        doc.add_paragraph("plain", style="Unnumbered")
+
+        assert _convert_body(doc, tmp_path) == "1. numbered\n\nplain"
