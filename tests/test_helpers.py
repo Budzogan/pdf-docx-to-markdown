@@ -5,20 +5,20 @@ from pathlib import Path
 import pdfplumber
 import pymupdf
 
-from pdf_docx_to_markdown import (
-    ConversionConfig,
+from pdf_docx_to_markdown import ConversionConfig
+from pdf_docx_to_markdown.docx import _image_extension
+from pdf_docx_to_markdown.pdf import (
     _detect_page_numbers,
     _detect_repeating_lines,
-    _escape_markdown_cell,
     _group_lines,
     _heading_level,
-    _image_extension,
     _join_lines,
     _PdfLine,
     _read_pdf_page,
     _table_to_markdown,
     _unique_image_xrefs,
 )
+from pdf_docx_to_markdown.shared import _escape_markdown_cell
 
 
 class TestEscapeMarkdownCell:

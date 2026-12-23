@@ -8,8 +8,8 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from pdf_docx_to_markdown import (
-    ConversionConfig,
+from pdf_docx_to_markdown import ConversionConfig
+from pdf_docx_to_markdown.cli import (
     _build_argument_parser,
     _collect_files,
     _should_prompt_between_files,
@@ -211,7 +211,7 @@ class TestBatchCwdAndYes:
             def isatty(self):
                 return False
 
-        monkeypatch.setattr("pdf_docx_to_markdown.sys.stdin", FakeStdin())
+        monkeypatch.setattr("pdf_docx_to_markdown.cli.sys.stdin", FakeStdin())
         monkeypatch.setattr(
             "builtins.input",
             lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("input called")),

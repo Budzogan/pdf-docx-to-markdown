@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.scripts]
-pdf-docx-to-markdown = "pdf_docx_to_markdown:main"
+pdf-docx-to-markdown = "pdf_docx_to_markdown.cli:main"
 
 [project.urls]
 Repository = "https://github.com/Budzogan/pdf-docx-to-markdown"
@@ -34,7 +34,7 @@ dev = [
 ]
 
 [tool.setuptools]
-py-modules = ["pdf_docx_to_markdown"]
+packages = ["pdf_docx_to_markdown"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

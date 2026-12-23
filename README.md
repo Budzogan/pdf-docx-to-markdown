@@ -60,9 +60,9 @@ Each successful conversion writes one UTF-8 Markdown file with source metadata. 
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m ruff check pdf_docx_to_markdown.py tests
+python -m ruff check .
 python -m pytest --tb=short -q
-python -m mypy pdf_docx_to_markdown.py --ignore-missing-imports
+python -m mypy pdf_docx_to_markdown --ignore-missing-imports
 ```
 
 For reports, include the command, tool and Python versions, and a synthetic or publicly shareable input. [Open an issue](https://github.com/Budzogan/pdf-docx-to-markdown/issues/new/choose).
