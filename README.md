@@ -50,7 +50,7 @@ Each successful conversion writes one UTF-8 Markdown file with source metadata. 
 
 ## Extraction and limits
 
-- **PDF:** pdfplumber extracts text and tables while PyMuPDF extracts images. Blocks are ordered by page position and headings by their font-size gap. Multi-column, equation-heavy and highly formatted pages can produce imperfect reading order. Scans without a usable text layer need OCR.
+- **PDF:** pdfplumber extracts text and tables while PyMuPDF extracts images. Lines are joined into paragraphs, words hyphenated at a line end are mended, and headings are recognised by their font-size gap. Two-column pages are read one column after the other. Repeated headers, footers and page numbers are removed. Pages with more columns, equations or heavy formatting can produce imperfect reading order. Scans without a usable text layer need OCR.
 - **DOCX:** python-docx reads the document structure for paragraphs, headings, lists, hyperlinks, Markdown-style tables and embedded images. Tracked changes are read as if accepted. Footnotes and endnotes become Markdown footnotes (`[^1]`), and text boxes follow the paragraph they are anchored to. Headers and footers are not extracted. Tiny PDF decorations and unsupported Word image types such as EMF/WMF are skipped.
 - Progress bars and timing are available in the terminal. Table formatting is reduced to what Markdown can represent.
 

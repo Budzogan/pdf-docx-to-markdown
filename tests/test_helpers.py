@@ -1,13 +1,21 @@
-"""Tests for helper / utility functions that need no external files."""
+"""Tests for helper / utility functions ."""
+
+from pathlib import Path
+
+import pdfplumber
+import pymupdf
 
 from pdf_docx_to_markdown import (
     ConversionConfig,
-    _blocks_to_markdown,
+    _detect_page_numbers,
     _detect_repeating_lines,
     _escape_markdown_cell,
-    _extract_page_blocks,
-    _extract_text_with_headings,
+    _group_lines,
+    _heading_level,
     _image_extension,
+    _join_lines,
+    _PdfLine,
+    _read_pdf_page,
     _table_to_markdown,
     _unique_image_xrefs,
 )
@@ -95,65 +103,58 @@ class TestImageExtension:
         assert _image_extension("application/octet-stream") is None
 
 
-class TestBlocksToMarkdown:
-    def test_interleaves_by_vertical_position(self):
-        blocks = [
-            (200.0, "text", "after"),
-            (50.0, "text", "before"),
-            (100.0, "table", "| A |"),
-        ]
-        md = _blocks_to_markdown(blocks)
-        assert md.index("before") < md.index("| A |") < md.index("after")
-
-    def test_consecutive_text_stays_tight(self):
-        md = _blocks_to_markdown(
-            [(10.0, "text", "line1"), (20.0, "text", "line2")]
-        )
-        assert md == "line1\nline2"
+def _word(text: str, x0: float, top: float, size: float = 10) -> dict:
+    return {
+        "text": text, "x0": x0, "x1": x0 + 0.5 * size * len(text),
+        "top": top, "bottom": top + size, "size": size,
+    }
 
 
-class TestPdfLineSort:
+def _heading(line: _PdfLine, body: int) -> int:
+    return _heading_level(line, body, ConversionConfig())
+
+
+class TestPdfLines:
     def test_words_sorted_by_x(self):
-        class FakePage:
-            def extract_words(self, extra_attrs=None):
-                return [
-                    {"text": "World", "top": 72, "x0": 200, "size": 12},
-                    {"text": "Hello", "top": 72, "x0": 72, "size": 12},
-                ]
+        [line] = _group_lines([_word("World", 200, 72), _word("Hello", 72, 72)])
+        assert line.text == "Hello World"
 
-            def extract_text(self):
-                return "Hello World"
+    def test_superscript_and_subscript_join_their_line(self):
+        lines = _group_lines([
+            _word("2", 77, 68, size=6), _word("x", 72, 70), _word("i", 77, 77, size=6),
+            _word("next", 72, 82),
+        ])
+        assert [line.text for line in lines] == ["x2i", "next"]
 
-        assert _extract_text_with_headings(FakePage(), 12) == "Hello World"
+    def test_only_larger_text_is_a_heading(self):
+        body = _PdfLine([_word("1. This is a normal numbered paragraph", 72, 72)])
+        assert _heading(body, 10) == 0
+        assert _heading(_PdfLine([_word("Overview", 72, 72, size=18)]), 10) == 1
 
-    def test_numbered_body_not_promoted(self):
-        class FakePage:
-            def extract_words(self, extra_attrs=None):
-                return [
-                    {
-                        "text": "1. This is a normal numbered paragraph that should stay body",
-                        "top": 72,
-                        "x0": 72,
-                        "size": 10,
-                    }
-                ]
 
-            def extract_text(self):
-                return ""
+class TestJoinLines:
+    def test_hyphen_added_at_the_line_end_is_removed(self):
+        assert _join_lines(["the instal-", "lation of", "pumps"], set()) == "the installation of pumps"
 
-        text = _extract_text_with_headings(FakePage(), 10)
-        assert not text.startswith("#")
-        assert text.startswith("1. ")
+    def test_hyphen_that_belongs_to_the_word_is_kept(self):
+        assert _join_lines(["a well-", "known unit"], {"well-known"}) == "a well-known unit"
+        assert _join_lines(["a full-", "time job"], {"full", "time"}) == "a full-time job"
+        assert _join_lines(["from left-", "to-right"], set()) == "from left-to-right"
+        assert _join_lines(["in 2019-", "2020"], set()) == "in 2019-2020"
+        assert _join_lines(["the range -", "and more"], set()) == "the range - and more"
 
-    def test_larger_font_is_heading(self):
-        class FakePage:
-            def extract_words(self, extra_attrs=None):
-                return [{"text": "Overview", "top": 72, "x0": 72, "size": 18}]
 
-            def extract_text(self):
-                return ""
+class TestPageNumbers:
+    def test_number_must_count_up_with_the_pages(self):
+        counting = [[("bottom", f"Report 7, page {n}")] for n in (4, 5, 6)]
+        assert _detect_page_numbers(counting) == {(i, page[0]) for i, page in enumerate(counting)}
+        years = [[("bottom", f"Revenue {year}")] for year in (2020, 2023, 2021)]
+        assert _detect_page_numbers(years) == set()
 
-        assert _extract_text_with_headings(FakePage(), 10) == "# Overview"
+    def test_page_of_total_is_recognised_in_a_short_document(self):
+        pages = [[("bottom", "Page 1 of 2")], [("bottom", "Page 2 of 2")]]
+        assert _detect_page_numbers(pages) == {(0, pages[0][0]), (1, pages[1][0])}
+        assert _detect_page_numbers([[("bottom", "Step 1 of 5")], [("bottom", "3 of 9")]]) == set()
 
 
 class TestRepeatingLines:
@@ -167,30 +168,24 @@ class TestRepeatingLines:
         assert _detect_repeating_lines([[header, footer], [header], [header]]) == {header}
 
 
-def test_failed_pdf_table_extraction_keeps_page_text():
-    class BrokenTable:
-        bbox = (50, 50, 500, 300)
+def test_failed_pdf_table_extraction_keeps_page_text(tmp_path: Path, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise ValueError("could not read table")
 
-        def extract(self):
-            raise ValueError("could not read table")
+    source = tmp_path / "table.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.draw_rect(pymupdf.Rect(60, 60, 200, 100))
+        page.draw_rect(pymupdf.Rect(60, 100, 200, 140))
+        page.insert_text((72, 80), "Keep this")
+        pdf.save(source)
+    monkeypatch.setattr("pdfplumber.table.Table.extract", fail)
+    with pdfplumber.open(source) as pdf:
+        assert pdf.pages[0].find_tables()
+        page = _read_pdf_page(pdf.pages[0])
 
-    class EmptyPage:
-        def extract_words(self, extra_attrs=None):
-            return []
-
-    class Page:
-        def find_tables(self):
-            return [BrokenTable()]
-
-        def outside_bbox(self, bbox):
-            return EmptyPage()
-
-        def extract_words(self, extra_attrs=None):
-            return [{"text": "Keep this", "top": 75, "size": 10}]
-
-    assert _extract_page_blocks(Page(), 10, ConversionConfig(), [], "sample") == [
-        (75.0, "text", "Keep this")
-    ]
+    assert not page.tables
+    assert [word["text"] for word in page.words] == ["Keep", "this"]
 
 
 class TestUniqueXrefs:
