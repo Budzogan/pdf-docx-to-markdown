@@ -21,9 +21,9 @@ from .number_format import format_value
 from .shared import (
     ConversionConfig,
     _escape_markdown_cell,
-    _image_extension,
-    _markdown_image,
+    _ImageFiles,
     _markdown_link,
+    _plural,
     _yaml_frontmatter,
 )
 
@@ -76,10 +76,6 @@ def _name(element: Any) -> str:
 
 def _is_true(value: str | None) -> bool:
     return value in ("1", "true")
-
-
-def _plural(count: int, name: str) -> str:
-    return f"{count} {name}{'s' if count > 1 else ''}"
 
 
 def _relations(archive: ZipFile, part: str) -> dict[str, _Relation]:
@@ -195,51 +191,23 @@ def _drawing_items(element: Any) -> Iterator[Any]:
             yield from _drawing_items(child)
 
 
-class _ImageFiles:
-    """Writes the images of a workbook, each of them once."""
-
-    def __init__(self, archive: ZipFile, source: Path, target_dir: Path, skipped: list[str]) -> None:
-        self.archive = archive
-        self.stem = source.stem
-        self.folder = target_dir / f"{source.stem}_images"
-        self.skipped = skipped
-        self.names: dict[str, str | None] = {}
-
-    def markdown(self, relation: _Relation | None) -> str | None:
-        """Return the Markdown of an image, or None if it had to be left out."""
-        if relation is None:
-            return None
-        part = relation.target
-        if part not in self.names:
-            self.names[part] = self._save(relation)
-        filename = self.names[part]
-        return _markdown_image(self.stem, filename, filename) if filename else None
-
-    def _save(self, relation: _Relation) -> str | None:
-        part = relation.target
-        if relation.external:
-            self.skipped.append(f"Image {part}: linked, not stored in the workbook")
-            return None
-        name = posixpath.basename(part)
-        suffix = name.rpartition(".")[2].lower()
-        extension = "svg" if suffix == "svg" else _image_extension(f"image/{suffix}")
-        if extension is None:
-            self.skipped.append(f"Image {name}: unsupported type")
-            return None
-        if part not in self.archive.namelist():
-            self.skipped.append(f"Image {name}: missing from the workbook")
-            return None
-        filename = f"img_{self.count + 1}.{extension}"
-        self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / filename).write_bytes(self.archive.read(part))
-        return filename
-
-    @property
-    def count(self) -> int:
-        return sum(1 for name in self.names.values() if name)
+def _image(
+    archive: ZipFile, relation: _Relation | None, images: _ImageFiles, where: str, skipped: list[str]
+) -> str | None:
+    """Save an image and return its Markdown, or None if it had to be left out."""
+    if relation is None:
+        return None
+    if relation.external:
+        skipped.append(f"{where}: image {relation.target}, linked, not stored in the workbook")
+        return None
+    suffix = relation.target.rpartition(".")[2].lower()
+    content_type = "image/svg+xml" if suffix == "svg" else f"image/{suffix}"
+    return images.markdown(relation.target, content_type, lambda: archive.read(relation.target), where)
 
 
-def _read_drawings(archive: ZipFile, part: str, images: _ImageFiles) -> _Drawings:
+def _read_drawings(
+    archive: ZipFile, part: str, images: _ImageFiles, where: str, skipped: list[str]
+) -> _Drawings:
     """Save the images placed on a sheet and count what else is drawn or attached there."""
     drawings = _Drawings()
     placed: list[tuple[int, int, str]] = []
@@ -265,7 +233,7 @@ def _read_drawings(archive: ZipFile, part: str, images: _ImageFiles) -> _Drawing
                     reference = "" if blip is None else (
                         blip.get(f"{_REL_ID}embed") or blip.get(f"{_REL_ID}link") or ""
                     )
-                    markdown = images.markdown(relations.get(reference))
+                    markdown = _image(archive, relations.get(reference), images, where, skipped)
                     if markdown:
                         placed.append((place.get("row", 0) + 1, place.get("col", 0), markdown))
                 elif kind == "sp":
@@ -440,7 +408,7 @@ def _convert_with_openpyxl(
             warnings.simplefilter("ignore")
             sheets = _sheet_parts(archive)
             workbook = load_workbook(source, read_only=True, data_only=True, keep_links=False)
-            images = _ImageFiles(archive, source, target_dir, skipped)
+            images = _ImageFiles(source, target_dir, skipped)
             blocks: list[str] = []
             visible = 0
 
@@ -454,7 +422,7 @@ def _convert_with_openpyxl(
                     continue
                 visible += 1
                 layout = _read_layout(archive, relation.target)
-                drawings = _read_drawings(archive, relation.target, images)
+                drawings = _read_drawings(archive, relation.target, images, label, skipped)
                 rows = tqdm(
                     _sheet_rows(workbook, name, layout.last_row),
                     desc="  Processing rows",

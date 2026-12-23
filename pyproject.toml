@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pdf-docx-to-markdown"
 version = "1.1.0"
-description = "Convert PDF, DOCX and XLSX files to clean Markdown locally"
+description = "Convert PDF, DOCX, XLSX and PPTX files to clean Markdown locally"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
@@ -17,6 +17,7 @@ dependencies = [
     "PyMuPDF>=1.24.3",
     "pdfplumber>=0.11.3",
     "python-docx>=1.1.0",
+    "python-pptx>=1.0.0",
     "tqdm>=4.66.0",
 ]
 

@@ -10,13 +10,14 @@ body:
         - PDF
         - DOCX
         - XLSX
+        - PPTX
         - Several
     validations:
       required: true
   - type: input
     id: pages
     attributes:
-      label: Page, section or sheet count (approx)
+      label: Page, slide or sheet count (approx)
       placeholder: "e.g. 12 pages"
   - type: textarea
     id: expected

@@ -5,7 +5,7 @@ title Document to Markdown Converter
 echo ============================================================
 echo   Document to Markdown Converter
 echo   Converts the files and folders dropped on this launcher,
-echo   or all PDF, DOCX and XLSX files in THIS folder
+echo   or all PDF, DOCX, XLSX and PPTX files in THIS folder
 echo   Output goes to: md_output\
 echo ============================================================
 echo.
@@ -85,7 +85,7 @@ set "INSTALLED=.venv\installed-pyproject.toml"
 
 echo Checking / installing required libraries...
 REM Install again whenever pyproject.toml differs from the copy kept after the last install.
-"%VPY%" -c "import filecmp, pymupdf, pdfplumber, docx, openpyxl, tqdm; raise SystemExit(not filecmp.cmp('pyproject.toml', r'%INSTALLED%', shallow=False))" >nul 2>&1
+"%VPY%" -c "import filecmp, pymupdf, pdfplumber, docx, openpyxl, pptx, tqdm; raise SystemExit(not filecmp.cmp('pyproject.toml', r'%INSTALLED%', shallow=False))" >nul 2>&1
 if errorlevel 1 (
     "%VPY%" -m pip install . --quiet --no-warn-script-location
     if errorlevel 1 (

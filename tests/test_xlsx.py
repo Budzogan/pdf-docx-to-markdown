@@ -252,7 +252,7 @@ class TestLinksAndDrawings:
         text, skipped = _convert(path, tmp_path)
 
         assert "![" not in text
-        assert "Image image1.emf: unsupported type" in skipped
+        assert 'Sheet "Sheet": image image1.emf, unsupported type image/emf' in skipped
         assert not (tmp_path / "book_images").exists()
 
     def test_charts_and_comments_are_reported(self, tmp_path: Path):

@@ -139,13 +139,13 @@ def _prompt_continue(next_name: str, remaining: int) -> bool:
 def _build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pdf-docx-to-markdown",
-        description="Convert PDF, DOCX and XLSX files to clean Markdown.",
+        description="Convert PDF, DOCX, XLSX and PPTX files to clean Markdown.",
     )
     parser.add_argument(
         "paths",
         nargs="*",
         metavar="path",
-        help="PDF, DOCX or XLSX files, or folders of them, to convert. The output of a folder goes "
+        help="PDF, DOCX, XLSX or PPTX files, or folders of them, to convert. The output of a folder goes "
         "to a folder of the same name. If omitted, all supported files in the current "
         "directory are converted.",
     )

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .docx import _convert_with_python_docx
 from .pdf import _convert_pdf
+from .pptx import _convert_with_python_pptx
 from .shared import _DEFAULT_CONFIG, SUPPORTED_EXTENSIONS, ConversionConfig
 from .xlsx import _convert_with_openpyxl
 
@@ -81,6 +82,9 @@ def convert_document_to_markdown(
     elif source.suffix.lower() == ".xlsx":
         logger.info("  Processing XLSX...")
         markdown_content = _convert_with_openpyxl(source, effective_output, cfg, skipped)
+    elif source.suffix.lower() == ".pptx":
+        logger.info("  Processing PPTX...")
+        markdown_content = _convert_with_python_pptx(source, effective_output, cfg, skipped)
     else:
         logger.info("  Processing DOCX...")
         markdown_content = _convert_with_python_docx(source, effective_output, cfg, skipped)

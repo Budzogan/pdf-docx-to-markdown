@@ -1,12 +1,12 @@
 # pdf-docx-to-markdown
 
-A local converter for turning text-based PDFs, Word documents and Excel workbooks into Markdown for notes, internal documentation and AI-assisted workflows. It was designed around a one-click Windows workflow, with a Python command-line interface for batch processing. Once dependencies are installed, document conversion runs offline.
+A local converter for turning text-based PDFs, Word documents, Excel workbooks and PowerPoint presentations into Markdown for notes, internal documentation and AI-assisted workflows. It was designed around a one-click Windows workflow, with a Python command-line interface for batch processing. Once dependencies are installed, document conversion runs offline.
 
 The converter extracts headings, lists, tables and images where the source exposes them. It works best with digital documents. For scanned PDFs or standalone images, see the companion [OCR converter](https://github.com/Budzogan/pdf-image-ocr-to-markdown).
 
 ## Windows quick start
 
-1. Drag PDF, DOCX or XLSX files, or folders of them, onto [CONVERT_DOCS.bat](CONVERT_DOCS.bat). Or place the files next to it and double-click it.
+1. Drag PDF, DOCX, XLSX or PPTX files, or folders of them, onto [CONVERT_DOCS.bat](CONVERT_DOCS.bat). Or place the files next to it and double-click it.
 2. The launcher looks for Python 3.10 or later, can attempt installation if needed, creates a local `.venv` and installs dependencies when they are missing or [pyproject.toml](pyproject.toml) has changed.
 3. When conversion finishes, find the Markdown under `md_output\` next to the launcher. A dropped folder is converted with its subfolders and keeps its own folder there. If a file with `&` in its name cannot be dropped, drop its folder.
 
@@ -48,7 +48,7 @@ pdf-docx-to-markdown -r -y -o "path/to/output"
 | `--font-sample-pages` | Choose how many pages to sample for PDF body font size. |
 | `--version` | Show the package version. |
 
-Each successful conversion writes one UTF-8 Markdown file with source metadata. Keep any `<document>_images/` sibling folder next to the file. The same output path is replaced on rerun. In a batch, if two input documents would produce the same Markdown path, both conflicting inputs are skipped and the other files continue. Rename one input or run those files into separate destinations. Every run also writes `conversion_report.txt` to the output directory. It lists each document with what was left out, such as unsupported images, equations, charts, hidden sheets and scanned pages. Exit status `1` indicates a failed conversion or a batch collision.
+Each successful conversion writes one UTF-8 Markdown file with source metadata. Keep any `<document>_images/` sibling folder next to the file. The same output path is replaced on rerun. In a batch, if two input documents would produce the same Markdown path, both conflicting inputs are skipped and the other files continue. Rename one input or run those files into separate destinations. Every run also writes `conversion_report.txt` to the output directory. It lists each document with what was left out, such as unsupported images, equations, charts, hidden sheets and slides, and scanned pages. Exit status `1` indicates a failed conversion or a batch collision.
 
 ## Extraction and limits
 
@@ -58,6 +58,9 @@ Each successful conversion writes one UTF-8 Markdown file with source metadata. 
   - Formulas show the last calculated value. A file written by a program that does not calculate has no such values. The formula itself is then shown and the report says so. Open and save the file in Excel or LibreOffice to store the values.
   - Hidden sheets, rows and columns, charts, text boxes, cell comments and embedded objects are left out and reported. Colours, bold and italic text, links to other cells, headers and footers are not extracted. Password-protected files, and the older XLS format, cannot be read.
   - Rows are read one at a time, so memory use stays low. A sheet with a million cells takes well under a minute on a recent computer.
+- **PPTX:** python-pptx reads each slide as a section with a slide number comment and its title as heading. Text boxes are read from top to bottom and left to right, and grouped shapes stay together. Bullet and numbered lists keep their levels. Bold and italic text, hyperlinks, tables, images with their descriptions and speaker notes are kept. The numbers stored in a chart become a table.
+  - Hidden slides and objects, SmartArt, video, audio, equations, comments, embedded objects and background images are left out and reported. The newer chart types, such as waterfall and funnel, are reported too. A video keeps its still image.
+  - Footers, slide numbers, shapes without text, and anything drawn on the slide master or layout are not extracted.
 - Progress bars and timing are available in the terminal. Table formatting is reduced to what Markdown can represent.
 
 ### Scanned pages
