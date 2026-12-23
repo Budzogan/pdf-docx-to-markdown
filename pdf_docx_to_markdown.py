@@ -38,7 +38,6 @@ SKIP_DIR_NAMES = {
     "venv",
 }
 MIN_IMAGE_EDGE_PX = 20
-MIN_IMAGE_BYTES = 400
 _KIND_ORDER = {"text": 0, "table": 1, "image": 2}
 
 _CONTENT_TYPE_EXT = {
@@ -596,9 +595,6 @@ def _extract_docx_paragraph_content(para: Any, context: _DocxContext) -> str:
 
 
 def _should_keep_image(base_image: dict[str, Any], width: int = 0, height: int = 0) -> bool:
-    data = base_image.get("image") or b""
-    if len(data) < MIN_IMAGE_BYTES:
-        return False
     img_w = int(base_image.get("width") or width or 0)
     img_h = int(base_image.get("height") or height or 0)
     if img_w and img_h and (img_w < MIN_IMAGE_EDGE_PX or img_h < MIN_IMAGE_EDGE_PX):
