@@ -7,7 +7,7 @@ The converter extracts headings, lists, tables and images where the source expos
 ## Windows quick start
 
 1. Place PDF or DOCX files next to [CONVERT_DOCS.bat](CONVERT_DOCS.bat).
-2. Double-click the launcher. It looks for Python 3.10 or later, can attempt installation if needed, creates a local `.venv` and installs dependencies as needed.
+2. Double-click the launcher. It looks for Python 3.10 or later, can attempt installation if needed, creates a local `.venv` and installs dependencies when they are missing or [pyproject.toml](pyproject.toml) has changed.
 3. When conversion finishes, find the Markdown under `md_output\`. The launcher passes `-y` so it can process the whole folder.
 
 ## Command-line setup
@@ -19,7 +19,7 @@ python -m pip install .
 pdf-docx-to-markdown --version
 ```
 
-To use the script entry point, install [requirements_extract.txt](requirements_extract.txt) with `python -m pip install -r requirements_extract.txt`, then run `python pdf_docx_to_markdown.py` with the same arguments.
+From the clone, `python pdf_docx_to_markdown.py` takes the same arguments.
 
 ```bash
 # Convert one document

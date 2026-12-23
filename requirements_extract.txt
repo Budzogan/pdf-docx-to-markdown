@@ -1,8 +1,0 @@
-# Prerequisites for pdf_docx_to_markdown.py
-# Canonical versions live in pyproject.toml. This file is for CONVERT_DOCS.bat
-# and for:  pip install -r requirements_extract.txt
-
-PyMuPDF>=1.24.3       # PDF image extraction
-pdfplumber>=0.11.3    # PDF text + table extraction
-python-docx>=1.1.0    # DOCX / Word document conversion (lightweight, no AI)
-tqdm>=4.66.0          # Progress bar in terminal

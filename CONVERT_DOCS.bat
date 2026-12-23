@@ -80,11 +80,13 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 set "VPY=.venv\Scripts\python.exe"
+set "INSTALLED=.venv\installed-pyproject.toml"
 
 echo Checking / installing required libraries...
-"%VPY%" -c "import pymupdf, pdfplumber, docx, tqdm" >nul 2>&1
+REM Install again whenever pyproject.toml differs from the copy kept after the last install.
+"%VPY%" -c "import filecmp, pymupdf, pdfplumber, docx, tqdm; raise SystemExit(not filecmp.cmp('pyproject.toml', r'%INSTALLED%', shallow=False))" >nul 2>&1
 if errorlevel 1 (
-    "%VPY%" -m pip install -r requirements_extract.txt --quiet --no-warn-script-location
+    "%VPY%" -m pip install . --quiet --no-warn-script-location
     if errorlevel 1 (
         echo.
         echo ERROR: Failed to install required libraries.
@@ -92,6 +94,7 @@ if errorlevel 1 (
         pause
         exit /b 1
     )
+    copy /y pyproject.toml "%INSTALLED%" >nul
 )
 
 echo Libraries ready. OK
