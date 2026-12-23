@@ -175,6 +175,31 @@ class TestPDFConversion:
         assert extracted.stat().st_size < 400
         assert pymupdf.Pixmap(str(extracted)).pixel(50, 50) == (200, 30, 30)
 
+    @pytest.mark.parametrize("mask_size", [60, 30], ids=["same-size", "smaller-mask"])
+    def test_transparent_image_keeps_its_transparency(self, tmp_path: Path, mask_size: int):
+        image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 60), False)
+        image.set_rect(pymupdf.IRect(0, 0, 60, 60), (0, 0, 0))
+        image.set_rect(pymupdf.IRect(20, 20, 40, 40), (255, 0, 0))
+        third = mask_size // 3
+        mask = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, mask_size, mask_size), False)
+        mask.set_rect(mask.irect, (0,))
+        mask.set_rect(pymupdf.IRect(third, third, 2 * third, 2 * third), (255,))
+        source = tmp_path / "logo.pdf"
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            page.insert_image(
+                pymupdf.Rect(50, 50, 150, 150), stream=image.tobytes("png"), mask=mask.tobytes("png")
+            )
+            pdf.save(source)
+
+        convert_document_to_markdown(source, tmp_path)
+
+        [extracted] = (tmp_path / "logo_images").iterdir()
+        result = pymupdf.Pixmap(str(extracted))
+        assert result.alpha
+        assert result.pixel(5, 5)[3] == 0
+        assert result.pixel(30, 30) == (255, 0, 0, 255)
+
     def test_repeated_headers_are_removed_only_from_the_margin(self, tmp_path: Path):
         source = tmp_path / "report.pdf"
         with pymupdf.open() as pdf:

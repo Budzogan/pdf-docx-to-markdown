@@ -614,6 +614,30 @@ def _unique_image_xrefs(image_list: list[Any]) -> list[Any]:
     return unique
 
 
+def _with_transparency(image_doc: Any, base_image: dict[str, Any], xref: int) -> dict[str, Any]:
+    """Return the image as PNG with its alpha channel, which PDF stores as a separate mask."""
+    mask_xref = base_image.get("smask")
+    if not mask_xref:
+        return base_image
+    try:
+        mask = pymupdf.Pixmap(image_doc.extract_image(mask_xref)["image"])
+        if mask.alpha or mask.n != 1:
+            mask = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.Pixmap(mask, 0) if mask.alpha else mask)
+        if min(mask.samples) == 255:  # fully opaque: keep the original file
+            return base_image
+        image = pymupdf.Pixmap(base_image["image"])
+        if image.alpha:
+            image = pymupdf.Pixmap(image, 0)
+        if image.n != 3:
+            image = pymupdf.Pixmap(pymupdf.csRGB, image)
+        if (mask.width, mask.height) != (image.width, image.height):
+            mask = pymupdf.Pixmap(mask, image.width, image.height, None)
+        return {**base_image, "image": pymupdf.Pixmap(image, mask).tobytes("png"), "ext": "png"}
+    except Exception as exc:
+        logger.warning("Could not apply transparency to image xref=%s: %s", xref, exc)
+        return base_image
+
+
 def _extract_pdf_page_images(
     image_doc: Any,
     page: Any,
@@ -652,6 +676,7 @@ def _extract_pdf_page_images(
         if not _should_keep_image(base_image, width, height):
             logger.debug("Skipping decorative PDF image xref=%s on page %s", xref, page_num + 1)
             continue
+        base_image = _with_transparency(image_doc, base_image, xref)
         ext = base_image.get("ext", "png")
         img_filename = f"page{page_num + 1}_img{img_idx + 1}.{ext}"
         images_dir.mkdir(parents=True, exist_ok=True)
