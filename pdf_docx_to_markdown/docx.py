@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -419,12 +420,79 @@ def _iter_docx_children(element: Any) -> Iterator[Any]:
             yield child
 
 
-def _format_docx_hyperlink(el: Any, context: _DocxContext) -> str:
-    text = "".join(
-        _format_docx_run(child, context)
+@dataclass
+class _DocxText:
+    text: str
+    bold: bool = False
+    italic: bool = False
+
+
+def _render_docx_text(pieces: list[_DocxText]) -> str:
+    """Join pieces of text and mark the bold and italic ones."""
+    # Word cuts text into arbitrary runs, so neighbours with the same style are joined first.
+    merged: list[_DocxText] = []
+    for piece in pieces:
+        if not piece.text:
+            continue
+        previous = merged[-1] if merged else _DocxText("")
+        same_style = (piece.bold, piece.italic) == (previous.bold, previous.italic)
+        if merged and (same_style or not piece.text.strip()):
+            previous.text += piece.text
+        else:
+            merged.append(_DocxText(piece.text, piece.bold, piece.italic))
+
+    parts = []
+    for index, piece in enumerate(merged):
+        before = merged[index - 1].text[-1] if index else " "
+        after = merged[index + 1].text[0] if index + 1 < len(merged) else " "
+        marker = "*" * (2 * piece.bold + piece.italic)
+        lines = piece.text.split("\n")
+        for number, line in enumerate(lines):
+            lines[number] = _emphasize(
+                line,
+                marker,
+                before if number == 0 else " ",
+                after if number == len(lines) - 1 else " ",
+            )
+        parts.append("\n".join(lines))
+    return "".join(parts)
+
+
+def _emphasize(text: str, marker: str, before: str, after: str) -> str:
+    """Wrap text in a marker, which Markdown only accepts right next to the words."""
+    leading = re.match(r"[\W_]*" if before.isalnum() else r"\s*", text)
+    trailing = re.search(r"[\W_]*$" if after.isalnum() else r"\s*$", text)
+    start = leading.end() if leading else 0
+    end = trailing.start() if trailing else len(text)
+    if not marker or start >= end:
+        return text
+    return f"{text[:start]}{marker}{text[start:end]}{marker}{text[end:]}"
+
+
+def _docx_run_style(run: Any, para: Any) -> tuple[bool, bool]:
+    """Return whether a run is bold and italic, looking through its styles."""
+    in_heading = bool(para.style and para.style.name in _DOCX_HEADING_PREFIXES)
+    # The look of a heading style is already expressed by the Markdown heading.
+    styles = (run.style,) if in_heading else (run.style, para.style)
+
+    def is_set(attribute: str) -> bool:
+        value = getattr(run.font, attribute)
+        for style in styles:
+            while value is None and style is not None:
+                value = getattr(style.font, attribute)
+                style = style.base_style
+        return bool(value)
+
+    return is_set("bold") and not in_heading, is_set("italic")
+
+
+def _format_docx_hyperlink(el: Any, para: Any, context: _DocxContext) -> str:
+    text = _render_docx_text([
+        piece
         for child in _iter_docx_children(el)
         if child.tag == qn("w:r")
-    )
+        for piece in _format_docx_run(child, para, context)
+    ])
     rel_id = el.get(qn("r:id"))
     url = ""
     if rel_id:
@@ -438,36 +506,35 @@ def _format_docx_hyperlink(el: Any, context: _DocxContext) -> str:
     return text
 
 
-def _format_docx_run(run_el: Any, context: _DocxContext) -> str:
+def _format_docx_run(run_el: Any, para: Any, context: _DocxContext) -> list[_DocxText]:
     from docx.text.run import Run
 
     run = Run(run_el, context.doc)
-    bits: list[str] = []
+    pieces: list[_DocxText] = []
     if run.text:
-        bits.append(run.text)
+        pieces.append(_DocxText(run.text, *_docx_run_style(run, para)))
     for kind in _DOCX_NOTE_PARTS:
         for reference in run_el.findall(qn(f"w:{kind}Reference")):
-            bits.append(context.notes.reference(kind, reference.get(qn("w:id"))))
+            pieces.append(_DocxText(context.notes.reference(kind, reference.get(qn("w:id")))))
     for blip in _iter_docx_drawn(run_el, _BLIP):
         img_filename = context.images.get(blip.get(qn("r:embed")))
         if not img_filename:
             continue
-        if bits and not bits[-1].endswith((" ", "\n")):
-            bits.append(" ")
-        bits.append(_markdown_image(context.stem, img_filename, img_filename))
-        bits.append(" ")
-    return "".join(bits)
+        if pieces and not pieces[-1].text.endswith((" ", "\n")):
+            pieces.append(_DocxText(" "))
+        pieces.append(_DocxText(_markdown_image(context.stem, img_filename, img_filename) + " "))
+    return pieces
 
 
 def _extract_docx_paragraph_content(para: Any, context: _DocxContext) -> str:
     """Return paragraph content with images and hyperlinks in document order."""
-    parts: list[str] = []
+    pieces: list[_DocxText] = []
     for child in _iter_docx_children(para._element):
         if child.tag == qn("w:hyperlink"):
-            parts.append(_format_docx_hyperlink(child, context))
+            pieces.append(_DocxText(_format_docx_hyperlink(child, para, context)))
         elif child.tag == qn("w:r"):
-            parts.append(_format_docx_run(child, context))
-    return "".join(parts)
+            pieces.extend(_format_docx_run(child, para, context))
+    return _render_docx_text(pieces)
 
 
 def _docx_table_to_markdown(table: Any, context: _DocxContext) -> list[str]:

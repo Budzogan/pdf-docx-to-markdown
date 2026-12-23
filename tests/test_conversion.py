@@ -650,3 +650,70 @@ class TestSkippedContent:
             "Pages 1-2, 4: scanned, no text to extract",
             "Page 5: empty, or drawn without text and images",
         ]
+
+
+class TestDOCXEmphasis:
+    def test_runs_with_the_same_style_share_their_markers(self, tmp_path: Path):
+        doc = Document()
+        paragraph = doc.add_paragraph("Some ")
+        for text in ("bo", "ld", " "):
+            paragraph.add_run(text).bold = True
+        paragraph.add_run("and ")
+        paragraph.add_run("italic").italic = True
+        paragraph.add_run(", ")
+        both = paragraph.add_run("both")
+        both.bold = both.italic = True
+
+        assert _convert_body(doc, tmp_path) == "Some **bold** and *italic*, ***both***"
+
+    def test_space_between_bold_words_does_not_split_them(self, tmp_path: Path):
+        doc = Document()
+        paragraph = doc.add_paragraph()
+        paragraph.add_run("two").bold = True
+        paragraph.add_run(" ")
+        paragraph.add_run("words").bold = True
+
+        assert _convert_body(doc, tmp_path) == "**two words**"
+
+    def test_markers_stay_valid_next_to_punctuation_and_line_breaks(self, tmp_path: Path):
+        doc = Document()
+        paragraph = doc.add_paragraph()
+        paragraph.add_run("Note:").bold = True
+        paragraph.add_run("text")
+        doc.add_paragraph().add_run("first\nsecond").bold = True
+        doc.add_paragraph().add_run("Done.").bold = True
+
+        assert _convert_body(doc, tmp_path) == "**Note**:text\n\n**first**\n**second**\n\n**Done.**"
+
+    def test_styles_count_and_can_be_switched_off(self, tmp_path: Path):
+        doc = Document()
+        style = doc.styles.add_style("Remark", WD_STYLE_TYPE.PARAGRAPH)
+        style.font.italic = True
+        paragraph = doc.add_paragraph("remark ", style="Remark")
+        paragraph.add_run("plain").italic = False
+        doc.add_paragraph().add_run("strong", style="Strong")
+
+        assert _convert_body(doc, tmp_path) == "*remark* plain\n\n**strong**"
+
+    def test_heading_leaves_out_bold(self, tmp_path: Path):
+        doc = Document()
+        heading = doc.add_heading("", level=1)
+        heading.add_run("About ").bold = True
+        heading.add_run("Homo sapiens").italic = True
+
+        assert _convert_body(doc, tmp_path) == "# About *Homo sapiens*"
+
+    def test_links_tables_and_images(self, tmp_path: Path):
+        doc = Document()
+        paragraph = doc.add_paragraph()
+        _add_hyperlink(paragraph, "site", "https://example.com")
+        paragraph._p[-1][0].insert(0, _xml("<w:rPr><w:b/></w:rPr>"))
+        run = paragraph.add_run()
+        run.bold = True
+        run.add_picture(BytesIO(_make_png()))
+        doc.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0].add_run("Name").bold = True
+
+        assert _convert_body(doc, tmp_path) == (
+            "[**site**](https://example.com)![img_1.png](source_images/img_1.png)"
+            "\n\n| **Name** |\n| --- |"
+        )
